@@ -64,7 +64,7 @@ type StoreValue = {
   acceptRide: (id: string) => Promise<boolean>;
   declineRide: (id: string) => void;
   advanceRide: (id: string, otp?: string) => Promise<Result>;
-  cancelRide: (id: string) => Promise<Result>;
+  cancelRide: (id: string, reason?: string) => Promise<Result>;
   refreshRides: () => Promise<Result>;
   setOnline: (value: boolean) => void;
 };
@@ -537,12 +537,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     return { ok: true };
   }, []);
 
-  const cancelRide = useCallback(async (id: string): Promise<Result> => {
+  const cancelRide = useCallback(async (id: string, reason = ''): Promise<Result> => {
     const session = stateRef.current.accounts.find((item) => item.id === stateRef.current.sessionId);
     if (!session || session.role !== 'passenger') {
       return { ok: false, error: 'Sign in as a passenger.' };
     }
-    const result = await cancelServerRide(id);
+    const result = await cancelServerRide(id, reason);
     if (!result.ok) return { ok: false, error: result.error };
     const ride = bookedToRide(result.data.ride);
     setState((current) => ({ ...current, rides: mergeRides(current.rides, [ride]) }));

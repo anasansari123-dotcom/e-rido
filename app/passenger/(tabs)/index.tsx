@@ -1,37 +1,101 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Pressable, RefreshControl, ScrollView, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { firstName, formatWhen, greeting, inr, passengerHeadline } from '../../../src/data';
+import { fareSlabs, firstName, formatWhen, greeting, inr, kmBetween, passengerHeadline, quoteBetween } from '../../../src/data';
 import { RealMap } from '../../../src/real-map';
 import { useStore } from '../../../src/store';
 import { colors, shadow } from '../../../src/theme';
 import type { Ride } from '../../../src/types';
 import { AppText, Avatar, Banner, PulseDot, SectionLabel, StatusPill, Wordmark } from '../../../src/ui';
 import { useCurrentLocation } from '../../../src/use-current-location';
+import { getNearbyPlaces, type NearbyPlace } from '../../../utils/api';
 
-// Real places from the Delhi list, labelled by what they are rather than pretending to be "Home".
-const popular: { id: string; label: string; icon: keyof typeof Ionicons.glyphMap }[] = [
+type Icon = keyof typeof Ionicons.glyphMap;
+type Point = { lat: number; lng: number };
+
+// Used only when GPS is not available yet (the app's default city).
+const delhiPopular: { id: string; label: string; icon: Icon }[] = [
   { id: 'rajiv', label: 'Rajiv Chowk', icon: 'train-outline' },
   { id: 'cp', label: 'CP', icon: 'business-outline' },
   { id: 'khan', label: 'Khan Market', icon: 'basket-outline' },
   { id: 'aiims', label: 'AIIMS', icon: 'medkit-outline' },
 ];
 
-// Unique recent drops that have coordinates, newest first, so "Ride again" can prefill the booking.
-function recentDrops(rides: Ride[]) {
+const kindIcons: Record<string, Icon> = {
+  train_station: 'train-outline',
+  bus_station: 'bus-outline',
+  hospital: 'medkit-outline',
+  shopping_mall: 'bag-handle-outline',
+  university: 'school-outline',
+  tourist_attraction: 'camera-outline',
+  park: 'leaf-outline',
+  supermarket: 'cart-outline',
+};
+
+const NEAR_KM = 25; // "Ride again" only suggests drops in the passenger's own area
+const HERE_KM = 0.3; // ...and skips the place they are standing at
+
+function distanceLabel(from: Point, to: Point) {
+  const km = kmBetween(from, to);
+  return km < 1 ? `${Math.round(km * 1000)} m` : `${km.toFixed(1)} km`;
+}
+
+function fareFrom(from: Point, to: Point & { name: string; area?: string }) {
+  return quoteBetween(
+    { id: 'here', name: 'Here', area: '', lat: from.lat, lng: from.lng },
+    { id: 'there', name: to.name, area: to.area ?? '', lat: to.lat, lng: to.lng },
+  ).fare;
+}
+
+// Unique completed drops with coordinates. With GPS: only drops near the passenger, nearest first.
+// Without GPS: newest first.
+function recentDrops(rides: Ride[], here: Point | null) {
   const seen = new Set<string>();
-  return rides
+  const unique = rides
     .filter((ride) => ride.status === 'completed' && ride.dropLat !== undefined && ride.dropLng !== undefined)
     .filter((ride) => {
       const key = ride.drop.toLowerCase();
       if (seen.has(key)) return false;
       seen.add(key);
       return true;
-    })
-    .slice(0, 3);
+    });
+  if (!here) return unique.slice(0, 3);
+  return unique
+    .map((ride) => ({ ride, km: kmBetween(here, { lat: ride.dropLat as number, lng: ride.dropLng as number }) }))
+    .filter(({ km }) => km >= HERE_KM && km <= NEAR_KM)
+    .sort((a, b) => a.km - b.km)
+    .slice(0, 3)
+    .map(({ ride }) => ride);
+}
+
+// Fetches popular places once per ~1 km area the passenger is in.
+function useNearbyPlaces(here: Point | null) {
+  const cell = here ? `${here.lat.toFixed(2)},${here.lng.toFixed(2)}` : '';
+  const [state, setState] = useState<{ cell: string; places: NearbyPlace[]; failed: boolean }>({
+    cell: '',
+    places: [],
+    failed: false,
+  });
+  const lat = here?.lat;
+  const lng = here?.lng;
+  useEffect(() => {
+    if (!cell || lat === undefined || lng === undefined) return;
+    let cancelled = false;
+    getNearbyPlaces({ lat, lng }).then((result) => {
+      if (cancelled) return;
+      setState(result.ok ? { cell, places: result.data.places, failed: false } : { cell, places: [], failed: true });
+    });
+    return () => {
+      cancelled = true;
+    };
+    // Re-fetch only when the passenger moves to another ~1 km cell, not on every GPS jitter.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cell]);
+  const fresh = state.cell === cell;
+  return { places: fresh ? state.places : [], loading: Boolean(cell) && !fresh, failed: fresh && state.failed };
 }
 
 export default function PassengerHome() {
@@ -40,9 +104,18 @@ export default function PassengerHome() {
   const [refreshing, setRefreshing] = useState(false);
   const [message, setMessage] = useState('');
   const { place: currentLocation, error: locationError } = useCurrentLocation(true);
+  const here = useMemo<Point | null>(
+    () => (currentLocation ? { lat: currentLocation.lat, lng: currentLocation.lng } : null),
+    [currentLocation],
+  );
+  const nearby = useNearbyPlaces(here);
   if (!user) return null;
 
-  const again = recentDrops(passengerRides);
+  const again = recentDrops(passengerRides, here);
+  const nearbyPopular = nearby.places.filter((place) => !here || kmBetween(here, place) >= HERE_KM).slice(0, 8);
+  // "district, city, ..." from reverse geocoding: show the city part in the section title.
+  const areaParts = currentLocation?.area.split(',').map((part) => part.trim()).filter(Boolean) ?? [];
+  const city = areaParts[1] ?? areaParts[0] ?? '';
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.paper }} edges={['top']}>
@@ -254,9 +327,16 @@ export default function PassengerHome() {
                       {ride.drop}
                     </AppText>
                     <AppText size={12} color={colors.muted} numberOfLines={1}>
-                      {ride.dropArea || 'Previous drop'} · {formatWhen(ride.createdAt)}
+                      {here
+                        ? `${distanceLabel(here, { lat: ride.dropLat as number, lng: ride.dropLng as number })} away · ${ride.dropArea || 'Previous drop'}`
+                        : `${ride.dropArea || 'Previous drop'} · ${formatWhen(ride.createdAt)}`}
                     </AppText>
                   </View>
+                  {here ? (
+                    <AppText size={13} weight="bold" color={colors.green}>
+                      {inr(fareFrom(here, { name: ride.drop, lat: ride.dropLat as number, lng: ride.dropLng as number }))}
+                    </AppText>
+                  ) : null}
                   <Ionicons name="chevron-forward" size={18} color={colors.muted} />
                 </Pressable>
               ))}
@@ -264,9 +344,84 @@ export default function PassengerHome() {
           </>
         ) : null}
 
+        {here ? (
+          nearby.loading || nearbyPopular.length > 0 ? (
+            <>
+              <SectionLabel style={{ marginTop: 24 }}>
+                {city ? `POPULAR NEAR YOU · ${city.toUpperCase()}` : 'POPULAR NEAR YOU'}
+              </SectionLabel>
+              {nearby.loading ? (
+                <AppText size={13} color={colors.muted}>
+                  Finding popular places around you…
+                </AppText>
+              ) : (
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={{ gap: 10, paddingRight: 4 }}
+                >
+                  {nearbyPopular.map((place) => (
+                    <Pressable
+                      key={place.id}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Ride to ${place.name}`}
+                      onPress={() =>
+                        router.push({
+                          pathname: '/passenger/book',
+                          params: {
+                            dropName: place.name,
+                            dropArea: place.area,
+                            dropLat: String(place.lat),
+                            dropLng: String(place.lng),
+                          },
+                        })
+                      }
+                      style={({ pressed }) => ({
+                        width: 132,
+                        backgroundColor: colors.white,
+                        borderRadius: 18,
+                        borderWidth: 1,
+                        borderColor: colors.line,
+                        padding: 12,
+                        opacity: pressed ? 0.75 : 1,
+                      })}
+                    >
+                      <View
+                        style={{
+                          width: 38,
+                          height: 38,
+                          borderRadius: 13,
+                          backgroundColor: colors.mint,
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                        }}
+                      >
+                        <Ionicons name={kindIcons[place.kind] ?? 'location-outline'} size={19} color={colors.green} />
+                      </View>
+                      <AppText size={13} weight="bold" numberOfLines={2} style={{ marginTop: 8, minHeight: 34 }}>
+                        {place.name}
+                      </AppText>
+                      <View
+                        style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 6 }}
+                      >
+                        <AppText size={11} color={colors.muted}>
+                          {distanceLabel(here, place)}
+                        </AppText>
+                        <AppText size={12} weight="bold" color={colors.green}>
+                          {inr(fareFrom(here, place))}
+                        </AppText>
+                      </View>
+                    </Pressable>
+                  ))}
+                </ScrollView>
+              )}
+            </>
+          ) : null
+        ) : (
+          <>
         <SectionLabel style={{ marginTop: 24 }}>POPULAR IN DELHI</SectionLabel>
         <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-          {popular.map((item) => (
+          {delhiPopular.map((item) => (
             <Pressable
               key={item.id}
               accessibilityRole="button"
@@ -294,6 +449,8 @@ export default function PassengerHome() {
             </Pressable>
           ))}
         </View>
+          </>
+        )}
 
         <View style={{ marginTop: 24, backgroundColor: colors.greenDeep, borderRadius: 20, padding: 18 }}>
           <AppText size={12} weight="bold" color={colors.gold} style={{ letterSpacing: 0.8 }}>
@@ -306,6 +463,10 @@ export default function PassengerHome() {
             {[
               ['flash-outline', 'Quiet, zero-emission e-rickshaws'],
               ['pricetag-outline', 'Fare locked at booking, no surge'],
+              [
+                'cash-outline',
+                `${inr(fareSlabs.shortFare)} up to ${fareSlabs.shortKm} km · ${inr(fareSlabs.midFare)} up to ${fareSlabs.midKm} km · +${inr(fareSlabs.extraPerKm)}/km after`,
+              ],
               ['shield-checkmark-outline', 'OTP check before every ride'],
             ].map(([icon, text]) => (
               <View key={text} style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>

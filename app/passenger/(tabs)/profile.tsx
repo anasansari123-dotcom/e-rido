@@ -3,7 +3,7 @@ import { View } from 'react-native';
 import { formatPhone } from '../../../src/data';
 import { useStore } from '../../../src/store';
 import { colors } from '../../../src/theme';
-import { AppText, Avatar, KeyValue, Page, SessionActions, Surface } from '../../../src/ui';
+import { AboutLink, AppText, Avatar, KeyValue, Page, SessionActions, Surface } from '../../../src/ui';
 
 export default function PassengerProfile() {
   const { user, logout } = useStore();
@@ -29,6 +29,7 @@ export default function PassengerProfile() {
         <KeyValue label="Payment" value="Cash" />
       </Surface>
 
+      <AboutLink />
       <SessionActions onLogout={logout} />
     </Page>
   );

@@ -30,6 +30,8 @@ alter table public.rides
   add column if not exists started_at timestamptz,
   add column if not exists completed_at timestamptz,
   add column if not exists cancelled_at timestamptz,
+  add column if not exists cancel_reason text,
+  add column if not exists cancelled_by text,
   add column if not exists updated_at timestamptz not null default now();
 
 create index if not exists rides_status_created_at_idx

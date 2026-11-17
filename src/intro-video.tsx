@@ -1,15 +1,16 @@
 import { useEventListener } from 'expo';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import { useCallback, useEffect, useRef } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, View } from 'react-native';
 
 import { colors } from './theme';
 
+// 720x1560 H.264 Main profile, no B-frames, faststart: decodes smoothly on low-end Android.
 const INTRO = require('../assets/intro-mobile.mp4');
-const PLAY_MS = 4000;
-const FALLBACK_MS = 10000;
+const PLAY_MS = 4000; // video length
+const FALLBACK_MS = 8000; // never block the app if the video cannot play
 
-export function IntroVideo({ onFinished }: { onFinished: () => void }) {
+export function IntroVideo({ onFinished, waiting = false }: { onFinished: () => void; waiting?: boolean }) {
   const done = useRef(false);
   const started = useRef(false);
   const playTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -18,51 +19,50 @@ export function IntroVideo({ onFinished }: { onFinished: () => void }) {
     onFinishedRef.current = onFinished;
   }, [onFinished]);
 
+  // Start playing inside the setup callback so no frame is lost waiting for an effect.
   const player = useVideoPlayer(INTRO, (instance) => {
     instance.muted = true;
     instance.loop = false;
+    instance.play();
   });
 
   const finish = useCallback(() => {
     if (done.current) return;
     done.current = true;
     if (playTimer.current) clearTimeout(playTimer.current);
-    try {
-      player.pause();
-    } catch {
-      // Player may already be released.
-    }
     onFinishedRef.current();
-  }, [player]);
+  }, []);
 
-  function startClock() {
+  const startClock = useCallback(() => {
     if (started.current || done.current) return;
     started.current = true;
-    playTimer.current = setTimeout(finish, PLAY_MS);
-  }
+    // Small margin so the last frame is shown before we move on.
+    playTimer.current = setTimeout(finish, PLAY_MS + 150);
+  }, [finish]);
 
   useEventListener(player, 'playingChange', ({ isPlaying }) => {
-    if (isPlaying) startClock();
+    if (isPlaying) {
+      startClock();
+    } else if (!done.current && started.current && player.currentTime < player.duration - 0.2) {
+      // Android can pause the player while the app is still starting up: resume it.
+      player.play();
+    }
   });
 
+  useEventListener(player, 'playToEnd', () => finish());
+
   useEventListener(player, 'statusChange', ({ status }) => {
-    // Muted is already set when the player is created.
-    if (status === 'readyToPlay') player.play();
+    if (status === 'readyToPlay' && !done.current) player.play();
     if (status === 'error') finish();
   });
 
   useEffect(() => {
-    const playSoon = setTimeout(() => {
-      player.muted = true;
-      player.play();
-    }, 80);
     const fallback = setTimeout(finish, FALLBACK_MS);
     return () => {
-      clearTimeout(playSoon);
       clearTimeout(fallback);
       if (playTimer.current) clearTimeout(playTimer.current);
     };
-  }, [player, finish]);
+  }, [finish]);
 
   return (
     <View style={styles.wrap}>
@@ -70,11 +70,17 @@ export function IntroVideo({ onFinished }: { onFinished: () => void }) {
         player={player}
         style={styles.video}
         contentFit="cover"
-        contentPosition={{ dx: 0, dy: 0 }}
         nativeControls={false}
         playsInline
+        allowsPictureInPicture={false}
         pointerEvents="none"
       />
+      {waiting ? (
+        // Video is over but the app is still loading: show progress instead of a frozen frame.
+        <View style={styles.loader} pointerEvents="none">
+          <ActivityIndicator size="small" color={colors.green} />
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -82,7 +88,7 @@ export function IntroVideo({ onFinished }: { onFinished: () => void }) {
 const styles = StyleSheet.create({
   wrap: {
     flex: 1,
-    backgroundColor: colors.navyDark,
+    backgroundColor: '#EEF2F5',
     alignItems: 'center',
     justifyContent: 'center',
     overflow: 'hidden',
@@ -90,6 +96,14 @@ const styles = StyleSheet.create({
   video: {
     width: '100%',
     height: '100%',
-    backgroundColor: colors.navyDark,
+    backgroundColor: '#EEF2F5',
+  },
+  loader: {
+    position: 'absolute',
+    bottom: 72,
+    alignSelf: 'center',
+    backgroundColor: 'rgba(255,255,255,0.9)',
+    borderRadius: 999,
+    padding: 10,
   },
 });

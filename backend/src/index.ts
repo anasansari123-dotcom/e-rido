@@ -217,27 +217,110 @@ app.get('/maps/places/:placeId', requireUser, async (req: AuthedRequest, res) =>
   }
 });
 
+// Popular places near the passenger (station, bus stand, hospital, mall, college...), for the
+// home screen. Results are cached per ~1 km grid cell for 6 hours to keep Places billing low.
+type NearbyPlace = { id: string; name: string; area: string; lat: number; lng: number; kind: string };
+const nearbyCache = new Map<string, { places: NearbyPlace[]; expires: number }>();
+const nearbyTtlMs = 6 * 60 * 60_000;
+const nearbyTypes = [
+  'train_station',
+  'bus_station',
+  'hospital',
+  'shopping_mall',
+  'university',
+  'tourist_attraction',
+  'park',
+  'supermarket',
+];
+
+app.get('/maps/nearby', requireUser, async (req: AuthedRequest, res) => {
+  if (!googleMapsServerKey) {
+    res.status(503).json({ error: 'Google Places is not configured on the server.' });
+    return;
+  }
+  const center = readLatLng(req.query.lat, req.query.lng);
+  if (!center) {
+    res.status(400).json({ error: 'Your location is required.' });
+    return;
+  }
+  const key = `${center.latitude.toFixed(2)},${center.longitude.toFixed(2)}`;
+  const cached = nearbyCache.get(key);
+  if (cached && cached.expires > Date.now()) {
+    res.json({ places: cached.places });
+    return;
+  }
+  try {
+    const response = await callGoogle('Places nearby', 'https://places.googleapis.com/v1/places:searchNearby', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Goog-Api-Key': googleMapsServerKey,
+        'X-Goog-FieldMask': 'places.id,places.displayName,places.location,places.primaryType,places.shortFormattedAddress',
+      },
+      body: JSON.stringify({
+        includedTypes: nearbyTypes,
+        maxResultCount: 12,
+        rankPreference: 'POPULARITY',
+        languageCode: 'en',
+        regionCode: 'in',
+        locationRestriction: { circle: { center, radius: 8000 } },
+      }),
+    });
+    if (!response?.ok) {
+      res.status(502).json({ error: 'Nearby places are temporarily unavailable.' });
+      return;
+    }
+    const payload = (await response.json()) as {
+      places?: {
+        id?: string;
+        displayName?: { text?: string };
+        location?: { latitude?: number; longitude?: number };
+        primaryType?: string;
+        shortFormattedAddress?: string;
+      }[];
+    };
+    const seen = new Set<string>();
+    const places = (payload.places ?? []).flatMap((place) => {
+      const id = cleanText(place.id);
+      const name = cleanText(place.displayName?.text);
+      const point = readLatLng(place.location?.latitude, place.location?.longitude);
+      if (!id || !name || !point || seen.has(name.toLowerCase())) return [];
+      seen.add(name.toLowerCase());
+      return [
+        {
+          id: `google-${id}`,
+          name,
+          area: cleanText(place.shortFormattedAddress),
+          lat: point.latitude,
+          lng: point.longitude,
+          kind: cleanText(place.primaryType),
+        },
+      ];
+    });
+    if (nearbyCache.size > 2000) nearbyCache.clear();
+    nearbyCache.set(key, { places, expires: Date.now() + nearbyTtlMs });
+    res.json({ places });
+  } catch {
+    res.status(502).json({ error: 'Nearby places are temporarily unavailable.' });
+  }
+});
+
 type LatLng = { latitude: number; longitude: number };
 type Quote = { distanceKm: number; minutes: number; fare: number; polyline: string; source: 'route' | 'estimate' };
 
-// Fare = per-km rate only (₹7 by day, ₹10 at night 10 PM–6 AM IST), no base fare, minimum ₹30.
-// Keep in sync with quoteBetween in src/data.ts (the app's interim estimate).
-const baseFare = 0;
-const minimumFare = 30;
-const dayRatePerKm = 7;
-const nightRatePerKm = 10;
+// Slab fare (same all day). Keep in sync with fareForDistance in src/data.ts.
+//   up to 3 km      -> ₹10
+//   3 km to 5 km    -> ₹15
+//   above 5 km      -> ₹15 + ₹5 for every started km after 5 (6 km = ₹20, 7 km = ₹25)
+const fareSlabs = { shortKm: 3, shortFare: 10, midKm: 5, midFare: 15, extraPerKm: 5 };
 
-// Render runs in UTC, so the hour is computed in India time (UTC+5:30) explicitly.
-function perKmRate(now = Date.now()) {
-  const istHour = new Date(now + 330 * 60_000).getUTCHours();
-  return istHour >= 22 || istHour < 6 ? nightRatePerKm : dayRatePerKm;
+function fareFor(distanceKm: number) {
+  if (distanceKm <= fareSlabs.shortKm) return fareSlabs.shortFare;
+  if (distanceKm <= fareSlabs.midKm) return fareSlabs.midFare;
+  return fareSlabs.midFare + Math.ceil(distanceKm - fareSlabs.midKm - 1e-9) * fareSlabs.extraPerKm;
 }
 
-function fareFor(distanceKm: number, ratePerKm: number) {
-  return Math.max(minimumFare, Math.round(baseFare + distanceKm * ratePerKm));
-}
-
-function straightLineQuote(from: LatLng, to: LatLng, ratePerKm: number): Quote {
+function straightLineQuote(from: LatLng, to: LatLng): Quote {
   const toRad = (value: number) => (value * Math.PI) / 180;
   const dLat = toRad(to.latitude - from.latitude);
   const dLng = toRad(to.longitude - from.longitude);
@@ -247,7 +330,7 @@ function straightLineQuote(from: LatLng, to: LatLng, ratePerKm: number): Quote {
   const raw = 6371 * 2 * Math.asin(Math.min(1, Math.sqrt(h)));
   const distanceKm = Math.round(Math.max(raw, 0.8) * 10) / 10;
   const minutes = Math.max(6, Math.round(distanceKm * 4 + 3));
-  return { distanceKm, minutes, fare: fareFor(distanceKm, ratePerKm), polyline: '', source: 'estimate' };
+  return { distanceKm, minutes, fare: fareFor(distanceKm), polyline: '', source: 'estimate' };
 }
 
 // The quote shown on the booking screen and the fare saved on the ride come from the same
@@ -256,13 +339,11 @@ const quoteCache = new Map<string, { quote: Quote; expires: number }>();
 const quoteTtlMs = 15 * 60_000;
 
 async function quoteBetween(from: LatLng, to: LatLng): Promise<Quote> {
-  const ratePerKm = perKmRate();
-  // The rate is part of the key so a day-rate quote is never reused after 10 PM (or vice versa).
-  const key = [from.latitude, from.longitude, to.latitude, to.longitude].map((value) => value.toFixed(5)).join(',') + `@${ratePerKm}`;
+  const key = [from.latitude, from.longitude, to.latitude, to.longitude].map((value) => value.toFixed(5)).join(',');
   const cached = quoteCache.get(key);
   if (cached && cached.expires > Date.now()) return cached.quote;
 
-  let quote = straightLineQuote(from, to, ratePerKm);
+  let quote = straightLineQuote(from, to);
   if (googleMapsServerKey) {
     try {
       // TRAFFIC_UNAWARE with distance, duration and polyline keeps this on the Essentials SKU.
@@ -295,7 +376,7 @@ async function quoteBetween(from: LatLng, to: LatLng): Promise<Quote> {
             distanceKm,
             // E-rickshaws are slower than the car estimate Google returns.
             minutes: Math.max(6, Math.round((seconds / 60) * 1.3)),
-            fare: fareFor(distanceKm, ratePerKm),
+            fare: fareFor(distanceKm),
             polyline: cleanText(route?.polyline?.encodedPolyline),
             source: 'route',
           };
@@ -712,14 +793,28 @@ app.post('/rides/:id/cancel', requireUser, async (req: AuthedRequest, res) => {
     return;
   }
   const now = new Date().toISOString();
-  const { data, error } = await userClient(token)
-    .from('rides')
-    .update({ status: 'cancelled', cancelled_at: now, updated_at: now })
-    .eq('id', id)
-    .eq('passenger_id', user.id)
-    .in('status', ['requested', 'accepted'])
-    .select(rideColumns)
-    .maybeSingle();
+  // Why the passenger cancelled (chosen option and/or typed text). Optional for older app builds.
+  const reason = cleanText(req.body?.reason).replace(/\s+/g, ' ').slice(0, 300);
+  const cancel = (withReason: boolean) =>
+    userClient(token)
+      .from('rides')
+      .update({
+        status: 'cancelled',
+        cancelled_at: now,
+        updated_at: now,
+        ...(withReason ? { cancel_reason: reason || null, cancelled_by: 'passenger' } : null),
+      })
+      .eq('id', id)
+      .eq('passenger_id', user.id)
+      .in('status', ['requested', 'accepted'])
+      .select(rideColumns)
+      .maybeSingle();
+  let { data, error } = await cancel(true);
+  if (error && (error.code === '42703' || error.code === 'PGRST204')) {
+    // cancel_reason / cancelled_by columns not added yet: still cancel, without the reason.
+    console.error('rides.cancel_reason is missing. Run backend/sql/rides.sql in the Supabase SQL editor.');
+    ({ data, error } = await cancel(false));
+  }
   if (error) {
     res.status(503).json({ error: tableSaveError('rides', error.message, error.code) });
     return;

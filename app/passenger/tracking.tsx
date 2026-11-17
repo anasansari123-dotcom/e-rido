@@ -1,12 +1,12 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useState } from 'react';
-import { View } from 'react-native';
+import { Platform, Pressable, TextInput, View } from 'react-native';
 
 import { firstParam, formatWhen, passengerHeadline, rideSteps } from '../../src/data';
 import { RealMap } from '../../src/real-map';
 import { useStore } from '../../src/store';
-import { colors } from '../../src/theme';
+import { colors, font } from '../../src/theme';
 import type { RideStatus } from '../../src/types';
 import {
   AppText,
@@ -25,6 +25,20 @@ import {
 
 const order: RideStatus[] = ['requested', 'accepted', 'arriving', 'ongoing', 'completed'];
 
+const OTHER = 'Other';
+// Shown when the passenger cancels. "Driver" reasons only make sense once a driver has accepted.
+function cancelReasons(status: RideStatus) {
+  return [
+    ...(status === 'accepted' ? ['Driver is taking too long', 'Driver asked me to cancel', 'Could not contact the driver'] : []),
+    ...(status === 'requested' ? ['Waiting too long for a driver'] : []),
+    'Booked by mistake',
+    'Wrong pickup or drop location',
+    'Changed my plans',
+    'Found another ride',
+    OTHER,
+  ];
+}
+
 export default function TrackingScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{ id?: string }>();
@@ -37,6 +51,8 @@ export default function TrackingScreen() {
       : null;
   const [confirming, setConfirming] = useState(false);
   const [cancelling, setCancelling] = useState(false);
+  const [reason, setReason] = useState('');
+  const [details, setDetails] = useState('');
   const [refreshing, setRefreshing] = useState(false);
   const [message, setMessage] = useState('');
   const canCancel = ride?.status === 'requested' || ride?.status === 'accepted';
@@ -229,14 +245,75 @@ export default function TrackingScreen() {
               <AppText center size={13} color={colors.muted}>
                 {ride.status === 'accepted' ? 'Your driver is already on the way.' : 'We will stop looking for a driver.'}
               </AppText>
+
+              <AppText size={13} weight="bold" style={{ marginTop: 6 }}>
+                Why are you cancelling?
+              </AppText>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }} accessibilityRole="radiogroup">
+                {cancelReasons(ride.status).map((option) => {
+                  const selected = reason === option;
+                  return (
+                    <Pressable
+                      key={option}
+                      accessibilityRole="radio"
+                      accessibilityState={{ selected }}
+                      onPress={() => setReason(option)}
+                      style={({ pressed }) => ({
+                        paddingHorizontal: 12,
+                        paddingVertical: 8,
+                        borderRadius: 999,
+                        borderWidth: 1,
+                        borderColor: selected ? colors.navy : colors.line,
+                        backgroundColor: selected ? colors.navy : colors.white,
+                        opacity: pressed ? 0.8 : 1,
+                      })}
+                    >
+                      <AppText size={13} weight="semibold" color={selected ? colors.white : colors.inkSoft}>
+                        {option}
+                      </AppText>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
+              <TextInput
+                value={details}
+                onChangeText={setDetails}
+                placeholder={reason === OTHER ? 'Please write your reason' : 'Add more details (optional)'}
+                placeholderTextColor={colors.muted}
+                multiline
+                maxLength={200}
+                textAlignVertical="top"
+                style={{
+                  minHeight: 72,
+                  borderRadius: 14,
+                  borderWidth: 1,
+                  borderColor: reason === OTHER && !details.trim() ? colors.gold : colors.line,
+                  backgroundColor: colors.white,
+                  paddingHorizontal: 12,
+                  paddingTop: 10,
+                  paddingBottom: 10,
+                  fontFamily: font.medium,
+                  fontSize: 14,
+                  color: colors.ink,
+                  ...(Platform.OS === 'web' ? { outlineWidth: 0 } : null),
+                }}
+              />
+              <AppText size={11} color={colors.muted} style={{ textAlign: 'right' }}>
+                {details.length}/200
+              </AppText>
+
               <Button
                 label={cancelling ? 'Cancelling…' : 'Yes, cancel'}
                 variant="danger"
                 loading={cancelling}
+                disabled={!reason || (reason === OTHER && !details.trim())}
                 onPress={async () => {
+                  const text = details.trim();
+                  const fullReason = reason === OTHER ? text : text ? `${reason}: ${text}` : reason;
                   setCancelling(true);
                   setMessage('');
-                  const result = await cancelRide(ride.id);
+                  const result = await cancelRide(ride.id, fullReason);
                   setCancelling(false);
                   if (!result.ok) {
                     setMessage(result.error);
@@ -245,7 +322,15 @@ export default function TrackingScreen() {
                   setConfirming(false);
                 }}
               />
-              <Button label="Keep ride" variant="ghost" onPress={() => setConfirming(false)} />
+              <Button
+                label="Keep ride"
+                variant="ghost"
+                onPress={() => {
+                  setConfirming(false);
+                  setReason('');
+                  setDetails('');
+                }}
+              />
             </Surface>
           ) : (
             <Button label="Cancel ride" variant="ghost" onPress={() => setConfirming(true)} />

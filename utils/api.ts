@@ -129,6 +129,14 @@ export async function getPlaceDetails(suggestion: PlaceSuggestion, session: stri
   };
 }
 
+export type NearbyPlace = Place & { kind: string };
+
+// Popular places around the passenger's GPS position (server caches them per ~1 km area).
+export function getNearbyPlaces(near: { lat: number; lng: number }) {
+  const params = new URLSearchParams({ lat: near.lat.toFixed(5), lng: near.lng.toFixed(5) });
+  return apiRequest<{ places: NearbyPlace[] }>(`/maps/nearby?${params.toString()}`, { auth: true });
+}
+
 export function getRouteQuote(pickup: Place, drop: Place) {
   return apiRequest<{ quote: RouteQuote }>('/maps/quote', {
     method: 'POST',
@@ -244,10 +252,11 @@ export function advanceServerRide(id: string, otp?: string) {
   });
 }
 
-export function cancelServerRide(id: string) {
+export function cancelServerRide(id: string, reason = '') {
   return apiRequest<{ ride: BookedRide }>(`/rides/${id}/cancel`, {
     method: 'POST',
     auth: true,
+    body: { reason },
   });
 }
 

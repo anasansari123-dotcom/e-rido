@@ -586,6 +586,39 @@ export function PulseDot({ color = colors.gold }: { color?: string }) {
   return <Animated.View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: color, opacity }} />;
 }
 
+// Profile row that opens the in-app About screen (company, mission, founders).
+export function AboutLink() {
+  const router = useRouter();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel="About M-TUK Innovations"
+      onPress={() => router.push('/about')}
+      style={({ pressed }) => [styles.surface, { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 12, opacity: pressed ? 0.8 : 1 }]}
+    >
+      <View
+        style={{
+          width: 40,
+          height: 40,
+          borderRadius: 14,
+          backgroundColor: colors.blueSoft,
+          alignItems: 'center',
+          justifyContent: 'center',
+        }}
+      >
+        <Ionicons name="information-circle-outline" size={22} color={colors.navy} />
+      </View>
+      <View style={{ flex: 1 }}>
+        <AppText weight="bold">About Us</AppText>
+        <AppText size={12} color={colors.muted}>
+          M-TUK Innovations · Mission · Founders
+        </AppText>
+      </View>
+      <Ionicons name="chevron-forward" size={18} color={colors.muted} />
+    </Pressable>
+  );
+}
+
 export function SessionActions({ onLogout }: { onLogout: () => void }) {
   return (
     <View style={{ marginTop: 8 }}>

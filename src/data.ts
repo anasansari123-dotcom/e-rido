@@ -111,11 +111,17 @@ export function quoteBetween(pickup: Place, drop: Place) {
   const raw = kmBetween(pickup, drop);
   const distanceKm = Math.round(Math.max(raw, 0.8) * 10) / 10;
   const minutes = Math.max(6, Math.round(distanceKm * 4 + 3));
-  // Same as the backend: no base fare, ₹7/km by day, ₹10/km at night (10 PM–6 AM IST), minimum ₹30.
-  const istHour = new Date(Date.now() + 330 * 60_000).getUTCHours();
-  const ratePerKm = istHour >= 22 || istHour < 6 ? 10 : 7;
-  const fare = Math.max(30, Math.round(distanceKm * ratePerKm));
-  return { distanceKm, minutes, fare };
+  return { distanceKm, minutes, fare: fareForDistance(distanceKm) };
+}
+
+// Slab fare, same as the backend (backend/src/index.ts fareFor):
+//   up to 3 km -> ₹10, 3–5 km -> ₹15, above 5 km -> ₹15 + ₹5 for every started km after 5.
+export const fareSlabs = { shortKm: 3, shortFare: 10, midKm: 5, midFare: 15, extraPerKm: 5 };
+
+export function fareForDistance(distanceKm: number) {
+  if (distanceKm <= fareSlabs.shortKm) return fareSlabs.shortFare;
+  if (distanceKm <= fareSlabs.midKm) return fareSlabs.midFare;
+  return fareSlabs.midFare + Math.ceil(distanceKm - fareSlabs.midKm - 1e-9) * fareSlabs.extraPerKm;
 }
 
 export function passengerHeadline(status: RideStatus) {

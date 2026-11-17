@@ -1,7 +1,7 @@
 import { formatPhone } from '../../../src/data';
 import { useStore } from '../../../src/store';
 import { colors } from '../../../src/theme';
-import { AppText, Avatar, KeyValue, Page, SessionActions, Surface } from '../../../src/ui';
+import { AboutLink, AppText, Avatar, KeyValue, Page, SessionActions, Surface } from '../../../src/ui';
 import { View } from 'react-native';
 
 export default function DriverProfile() {
@@ -37,6 +37,7 @@ export default function DriverProfile() {
         <KeyValue label="Documents" value={user.verified ? 'Verified' : 'Pending review'} />
       </Surface>
 
+      <AboutLink />
       <SessionActions onLogout={logout} />
     </Page>
   );

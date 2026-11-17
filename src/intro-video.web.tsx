@@ -1,7 +1,7 @@
 import { Asset } from 'expo-asset';
 import { getAssetByID } from '@react-native/assets-registry/registry';
 import { useEffect, useRef } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, View } from 'react-native';
 
 import { colors } from './theme';
 
@@ -35,7 +35,7 @@ function introUri() {
   return '';
 }
 
-export function IntroVideo({ onFinished }: { onFinished: () => void }) {
+export function IntroVideo({ onFinished, waiting = false }: { onFinished: () => void; waiting?: boolean }) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const done = useRef(false);
   const playTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -78,12 +78,14 @@ export function IntroVideo({ onFinished }: { onFinished: () => void }) {
     };
 
     node.addEventListener('playing', startClock);
+    node.addEventListener('ended', finish);
     node.addEventListener('canplay', tryPlay);
     tryPlay();
 
     const fallback = setTimeout(finish, FALLBACK_MS);
     return () => {
       node.removeEventListener('playing', startClock);
+      node.removeEventListener('ended', finish);
       node.removeEventListener('canplay', tryPlay);
       clearTimeout(fallback);
       if (playTimer.current) clearTimeout(playTimer.current);
@@ -105,6 +107,11 @@ export function IntroVideo({ onFinished }: { onFinished: () => void }) {
           backgroundColor: colors.navyDark,
         }}
       />
+      {waiting ? (
+        <View style={styles.loader} pointerEvents="none">
+          <ActivityIndicator size="small" color={colors.green} />
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -116,5 +123,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     overflow: 'hidden',
+  },
+  loader: {
+    position: 'absolute',
+    bottom: 72,
+    alignSelf: 'center',
+    backgroundColor: 'rgba(255,255,255,0.9)',
+    borderRadius: 999,
+    padding: 10,
   },
 });
