@@ -17,6 +17,7 @@ import {
 import { supabase } from '../utils/supabase';
 import { isDriverOpen, isPassengerOpen, normalizePhone } from './data';
 import type { Account, PublicAccount, Ride, RideStatus, Role, SignupInput } from './types';
+import { goOffline } from './share-location';
 
 // v2: earlier builds cached sample accounts and rides under eride.v1; a new key leaves them behind.
 const STORAGE_KEY = 'eride.v2';
@@ -474,7 +475,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   }, [startSession]);
 
   const logout = useCallback(() => {
-    supabase.auth.signOut().catch(() => {});
+    const session = stateRef.current.accounts.find((item) => item.id === stateRef.current.sessionId);
+    // Remove the driver from the traffic map while the session can still do it.
+    const offline = session?.role === 'driver' ? goOffline() : Promise.resolve();
+    offline.finally(() => supabase.auth.signOut().catch(() => {}));
     // Drop this account's cached rides so the next person on the device starts clean.
     setState((current) => ({ ...current, sessionId: null, rides: [], dismissed: {} }));
     setOpenRequests([]);

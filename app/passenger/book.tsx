@@ -1,13 +1,13 @@
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
-import { Platform, Pressable, TextInput, View } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, TextInput, View } from 'react-native';
 
 import { firstParam, inr, places, quoteBetween } from '../../src/data';
 import { decodePolyline } from '../../src/polyline';
 import { RealMap } from '../../src/real-map';
 import { useStore } from '../../src/store';
-import { colors, font } from '../../src/theme';
+import { colors, font, shadow } from '../../src/theme';
 import { AppText, Banner, Button, Page, ScreenHeader } from '../../src/ui';
 import type { Place } from '../../src/types';
 import { useCurrentLocation } from '../../src/use-current-location';
@@ -72,9 +72,10 @@ export default function BookScreen() {
   const [active, setActive] = useState<'pickup' | 'drop' | null>(preset ? null : 'drop');
   const [message, setMessage] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [placeSearch, setPlaceSearch] = useState<{ query: string; places: PlaceSuggestion[] }>({
+  const [placeSearch, setPlaceSearch] = useState<{ query: string; places: PlaceSuggestion[]; failed: boolean }>({
     query: '',
     places: [],
+    failed: false,
   });
   const [searchingPlaces, setSearchingPlaces] = useState(false);
   const [placesSession, setPlacesSession] = useState(newPlacesSession);
@@ -137,7 +138,12 @@ export default function BookScreen() {
       setSearchingPlaces(true);
       searchRealPlaces(query, placesSession, near)
         .then((result) => {
-          if (!cancelled && result.ok) setPlaceSearch({ query, places: result.data.suggestions });
+          if (cancelled) return;
+          setPlaceSearch(
+            result.ok
+              ? { query, places: result.data.suggestions, failed: false }
+              : { query, places: [], failed: true },
+          );
         })
         .finally(() => {
           if (!cancelled) setSearchingPlaces(false);
@@ -148,37 +154,51 @@ export default function BookScreen() {
       clearTimeout(timer);
     };
   }, [active, nearLat, nearLng, placesSession, query]);
-  const recent =
-    active === 'drop' && !query
-      ? [...new Set(passengerRides.map((ride) => ride.drop))]
-          .map((name) => places.find((place) => place.name === name))
-          .filter((place): place is Place => Boolean(place && place.id !== pickup?.id))
-          .slice(0, 3)
-      : [];
-  const recentIds = new Set(recent.map((place) => place.id));
-  const localSuggestions = active
-    ? places
-        .filter((place) => {
-          if (active === 'pickup' && drop?.id === place.id) return false;
-          if (active === 'drop' && pickup?.id === place.id) return false;
-          if (recentIds.has(place.id)) return false;
-          if (!query) return true;
-          return place.name.toLowerCase().includes(query) || place.area.toLowerCase().includes(query);
-        })
-        .slice(0, 6)
-    : [];
+  // Places from the passenger's own past rides (with real coordinates), for both boxes.
+  const otherStop = active === 'pickup' ? drop : pickup;
+  const recent = useMemo(() => {
+    const seen = new Set<string>();
+    const list: Place[] = [];
+    for (const ride of passengerRides) {
+      const stops: Place[] = [];
+      if (ride.dropLat !== undefined && ride.dropLng !== undefined) {
+        stops.push({ id: `recent-${ride.dropLat},${ride.dropLng}`, name: ride.drop, area: ride.dropArea ?? '', lat: ride.dropLat, lng: ride.dropLng });
+      }
+      if (ride.pickupLat !== undefined && ride.pickupLng !== undefined) {
+        stops.push({ id: `recent-${ride.pickupLat},${ride.pickupLng}`, name: ride.pickup, area: ride.pickupArea ?? '', lat: ride.pickupLat, lng: ride.pickupLng });
+      }
+      for (const stop of stops) {
+        const key = stop.name.trim().toLowerCase();
+        if (!key || key.startsWith('current location') || seen.has(key)) continue;
+        seen.add(key);
+        list.push(stop);
+      }
+    }
+    return list;
+  }, [passengerRides]);
+
+  const matches = (place: { name: string; area: string }) =>
+    !query || place.name.toLowerCase().includes(query) || place.area.toLowerCase().includes(query);
+  const notOther = (place: Place) =>
+    !otherStop || Math.abs(place.lat - otherStop.lat) > 1e-5 || Math.abs(place.lng - otherStop.lng) > 1e-5;
+
+  const recentMatches = active ? recent.filter((place) => matches(place) && notOther(place)).slice(0, query ? 3 : 4) : [];
+  // The built-in Delhi list only appears when the typed text matches it (it is not location-aware).
+  const localMatches = active && query ? places.filter((place) => matches(place) && notOther(place)) : [];
   const remoteSuggestions = placeSearch.query === query ? placeSearch.places : [];
-  const suggestions: Choice[] = [
-    ...remoteSuggestions,
-    ...localSuggestions.filter(
-      (local) =>
-        !remoteSuggestions.some(
-          (remote) =>
-            remote.name.toLowerCase() === local.name.toLowerCase() &&
-            remote.area.toLowerCase() === local.area.toLowerCase(),
-        ),
-    ),
-  ].slice(0, 6);
+  const searchFailed = placeSearch.query === query && placeSearch.failed;
+  const sameName = (a: { name: string; area: string }, b: { name: string; area: string }) =>
+    a.name.toLowerCase() === b.name.toLowerCase();
+  const suggestions: { choice: Choice; recent: boolean }[] = [
+    ...recentMatches.map((choice) => ({ choice, recent: true })),
+    ...remoteSuggestions
+      .filter((remote) => !recentMatches.some((item) => sameName(item, remote)))
+      .map((choice) => ({ choice, recent: false })),
+    ...localMatches
+      .filter((local) => !remoteSuggestions.some((remote) => sameName(remote, local)))
+      .filter((local) => !recentMatches.some((item) => sameName(item, local)))
+      .map((choice) => ({ choice, recent: false })),
+  ].slice(0, 7);
 
   function updateStop(kind: 'pickup' | 'drop', text: string) {
     setActive(kind);
@@ -318,7 +338,8 @@ export default function BookScreen() {
       {locationError ? <Banner message={locationError} /> : null}
       {samePlace ? <Banner message="Pickup and drop should be different places." /> : null}
 
-      <View style={{ marginBottom: 14 }}>
+      {/* While typing, the map is hidden so the suggestion popup stays above the keyboard. */}
+      <View style={{ marginBottom: 14, display: active ? 'none' : 'flex' }}>
         <RealMap
           current={
             currentLocation
@@ -339,40 +360,78 @@ export default function BookScreen() {
           borderWidth: 1,
           borderColor: colors.line,
           padding: 12,
-          flexDirection: 'row',
-          gap: 10,
         }}
       >
-        <View style={{ alignItems: 'center', paddingTop: 18 }}>
-          <View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: colors.green }} />
-          <View style={{ width: 2, height: 42, backgroundColor: colors.line, marginVertical: 4 }} />
-          <View style={{ width: 10, height: 10, borderRadius: 2, backgroundColor: colors.gold }} />
-        </View>
-        <View style={{ flex: 1, gap: 8 }}>
-          <StopInput
-            value={pickupText}
-            placeholder="Pickup"
-            active={active === 'pickup'}
-            onFocus={() => setActive('pickup')}
-            onChangeText={(text) => updateStop('pickup', text)}
+        <StopInput
+          kind="pickup"
+          value={pickupText}
+          placeholder="Pickup location"
+          active={active === 'pickup'}
+          onFocus={() => setActive('pickup')}
+          onChangeText={(text) => updateStop('pickup', text)}
+          onClear={() => updateStop('pickup', '')}
+        />
+        {active === 'pickup' ? (
+          <SuggestionPopup
+            query={query}
+            items={suggestions}
+            searching={searchingPlaces || resolvingPlace}
+            failed={searchFailed}
+            onChoose={choose}
+            onUseCurrent={useCurrentPickup}
+            locating={locating}
           />
-          <StopInput
-            value={dropText}
-            placeholder="Where to?"
-            active={active === 'drop'}
-            onFocus={() => setActive('drop')}
-            onChangeText={(text) => updateStop('drop', text)}
-          />
+        ) : null}
+
+        {/* Divider with the swap button between the two boxes */}
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginVertical: 6 }}>
+          <View style={{ flex: 1, height: 1, backgroundColor: colors.line, marginLeft: 34 }} />
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Swap pickup and drop"
+            onPress={swap}
+            hitSlop={6}
+            style={{
+              width: 32,
+              height: 32,
+              borderRadius: 16,
+              borderWidth: 1,
+              borderColor: colors.line,
+              backgroundColor: colors.white,
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            <Ionicons name="swap-vertical" size={16} color={colors.green} />
+          </Pressable>
         </View>
-        <Pressable accessibilityRole="button" onPress={swap} style={{ alignSelf: 'center', padding: 8 }}>
-          <Ionicons name="swap-vertical" size={20} color={colors.green} />
-        </Pressable>
+
+        <StopInput
+          kind="drop"
+          value={dropText}
+          placeholder="Where to?"
+          active={active === 'drop'}
+          onFocus={() => setActive('drop')}
+          onChangeText={(text) => updateStop('drop', text)}
+          onClear={() => updateStop('drop', '')}
+        />
+        {active === 'drop' ? (
+          <SuggestionPopup
+            query={query}
+            items={suggestions}
+            searching={searchingPlaces || resolvingPlace}
+            failed={searchFailed}
+            onChoose={choose}
+            locating={locating}
+          />
+        ) : null}
       </View>
       <Pressable
         accessibilityRole="button"
         disabled={locating}
         onPress={useCurrentPickup}
         style={{
+          display: active ? 'none' : 'flex',
           alignSelf: 'flex-start',
           flexDirection: 'row',
           alignItems: 'center',
@@ -393,97 +452,211 @@ export default function BookScreen() {
         </AppText>
       ) : null}
 
-      {active && recent.length > 0 ? (
-        <View style={{ marginTop: 18 }}>
-          <AppText size={12} weight="bold" color={colors.muted} style={{ letterSpacing: 0.8, marginBottom: 8 }}>
-            RECENT
+      {active && (pickup || drop) ? (
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => setActive(null)}
+          style={{ alignSelf: 'center', paddingVertical: 10, paddingHorizontal: 16 }}
+        >
+          <AppText size={13} weight="bold" color={colors.navy}>
+            Show map
           </AppText>
-          {recent.map((place) => (
-            <PlaceRow key={place.id} place={place} onPress={() => choose(place)} />
-          ))}
-        </View>
-      ) : null}
-
-      {active ? (
-        <View style={{ marginTop: 18 }}>
-          <AppText size={12} weight="bold" color={colors.muted} style={{ letterSpacing: 0.8, marginBottom: 8 }}>
-            {searchingPlaces || resolvingPlace ? 'SEARCHING GOOGLE MAPS…' : 'PLACES'}
-          </AppText>
-          {suggestions.length === 0 ? (
-            <AppText color={colors.muted}>
-              {searchingPlaces ? 'Finding real places…' : 'Type at least 3 letters to search Google Maps.'}
-            </AppText>
-          ) : (
-            suggestions.map((place) => <PlaceRow key={place.id} place={place} onPress={() => choose(place)} />)
-          )}
-        </View>
+        </Pressable>
       ) : null}
     </Page>
   );
 }
 
+const GOOGLE_MIN = 3; // the server only searches Google from 3 letters
+
+// Dropdown shown right under the box being typed in.
+function SuggestionPopup({
+  query,
+  items,
+  searching,
+  failed,
+  onChoose,
+  onUseCurrent,
+  locating,
+}: {
+  query: string;
+  items: { choice: Choice; recent: boolean }[];
+  searching: boolean;
+  failed: boolean;
+  onChoose: (choice: Choice) => void;
+  onUseCurrent?: () => void;
+  locating: boolean;
+}) {
+  let hint = '';
+  if (searching) hint = 'Searching places…';
+  else if (failed) hint = 'Place search is not available right now. Check your internet and try again.';
+  else if (query.length > 0 && query.length < GOOGLE_MIN) hint = 'Keep typing to search all places…';
+  else if (query.length >= GOOGLE_MIN && items.length === 0) hint = 'No places found. Try another name or a nearby landmark.';
+  else if (!query && items.length === 0) hint = 'Type a place, area or landmark.';
+
+  return (
+    <View
+      style={{
+        marginTop: 6,
+        borderRadius: 16,
+        borderWidth: 1,
+        borderColor: colors.line,
+        backgroundColor: colors.white,
+        paddingHorizontal: 6,
+        paddingVertical: 4,
+        ...shadow,
+      }}
+    >
+      {onUseCurrent ? (
+        <Pressable
+          accessibilityRole="button"
+          onPress={onUseCurrent}
+          disabled={locating}
+          style={({ pressed }) => ({
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 12,
+            paddingVertical: 10,
+            paddingHorizontal: 6,
+            borderRadius: 12,
+            backgroundColor: pressed ? colors.paper : 'transparent',
+            opacity: locating ? 0.6 : 1,
+          })}
+        >
+          <View style={[iconBox, { backgroundColor: colors.blueSoft }]}>
+            <Ionicons name="navigate" size={16} color={colors.navy} />
+          </View>
+          <AppText weight="semibold" color={colors.navy}>
+            {locating ? 'Finding your location…' : 'Use my current location'}
+          </AppText>
+        </Pressable>
+      ) : null}
+
+      {items.map(({ choice, recent }) => (
+        <Pressable
+          key={choice.id}
+          accessibilityRole="button"
+          accessibilityLabel={`${choice.name}, ${choice.area}`}
+          onPress={() => onChoose(choice)}
+          style={({ pressed }) => ({
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 12,
+            paddingVertical: 10,
+            paddingHorizontal: 6,
+            borderRadius: 12,
+            backgroundColor: pressed ? colors.paper : 'transparent',
+          })}
+        >
+          <View style={iconBox}>
+            <Ionicons name={recent ? 'time-outline' : 'location-outline'} size={16} color={colors.green} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <AppText weight="semibold" numberOfLines={1}>
+              {choice.name}
+            </AppText>
+            {choice.area ? (
+              <AppText size={12} color={colors.muted} numberOfLines={1}>
+                {choice.area}
+              </AppText>
+            ) : null}
+          </View>
+          <Ionicons name="arrow-up-outline" size={16} color={colors.muted} style={{ transform: [{ rotate: '45deg' }] }} />
+        </Pressable>
+      ))}
+
+      {hint ? (
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 10, paddingHorizontal: 8 }}>
+          {searching ? <ActivityIndicator size="small" color={colors.green} /> : null}
+          <AppText size={13} color={colors.muted} style={{ flex: 1 }}>
+            {hint}
+          </AppText>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+const iconBox = {
+  width: 34,
+  height: 34,
+  borderRadius: 11,
+  backgroundColor: colors.mint,
+  alignItems: 'center',
+  justifyContent: 'center',
+} as const;
+
 function StopInput({
+  kind,
   value,
   placeholder,
   active,
   onChangeText,
   onFocus,
+  onClear,
 }: {
+  kind: 'pickup' | 'drop';
   value: string;
   placeholder: string;
   active: boolean;
   onChangeText: (value: string) => void;
   onFocus: () => void;
+  onClear: () => void;
 }) {
   return (
-    <TextInput
-      value={value}
-      placeholder={placeholder}
-      placeholderTextColor={colors.muted}
-      onChangeText={onChangeText}
-      onFocus={onFocus}
-      selectionColor={colors.green}
+    <View
       style={{
-        height: 48,
+        height: 50,
         borderRadius: 12,
-        paddingHorizontal: 12,
         backgroundColor: colors.paper,
         borderWidth: 1.5,
         borderColor: active ? colors.green : 'transparent',
-        fontFamily: font.semibold,
-        fontSize: 15,
-        color: colors.ink,
-        ...(Platform.OS === 'web' ? { outlineWidth: 0 } : null),
+        flexDirection: 'row',
+        alignItems: 'center',
+        paddingLeft: 12,
+        gap: 10,
       }}
-    />
-  );
-}
-
-function PlaceRow({ place, onPress }: { place: Choice; onPress: () => void }) {
-  return (
-    <Pressable
-      accessibilityRole="button"
-      onPress={onPress}
-      style={{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 10 }}
     >
       <View
         style={{
-          width: 36,
-          height: 36,
-          borderRadius: 12,
-          backgroundColor: colors.mint,
-          alignItems: 'center',
-          justifyContent: 'center',
+          width: 10,
+          height: 10,
+          borderRadius: kind === 'pickup' ? 5 : 2,
+          backgroundColor: kind === 'pickup' ? colors.green : colors.gold,
         }}
-      >
-        <Ionicons name="location-outline" size={16} color={colors.green} />
-      </View>
-      <View style={{ flex: 1 }}>
-        <AppText weight="semibold">{place.name}</AppText>
-        <AppText size={12} color={colors.muted}>
-          {place.area}
-        </AppText>
-      </View>
-    </Pressable>
+      />
+      <TextInput
+        value={value}
+        placeholder={placeholder}
+        placeholderTextColor={colors.muted}
+        onChangeText={onChangeText}
+        onFocus={onFocus}
+        selectionColor={colors.green}
+        autoCorrect={false}
+        returnKeyType="search"
+        accessibilityLabel={placeholder}
+        style={{
+          flex: 1,
+          height: '100%',
+          fontFamily: font.semibold,
+          fontSize: 15,
+          color: colors.ink,
+          ...(Platform.OS === 'web' ? { outlineWidth: 0 } : null),
+        }}
+      />
+      {value && active ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Clear ${placeholder}`}
+          onPress={onClear}
+          hitSlop={8}
+          style={{ paddingHorizontal: 12, height: '100%', justifyContent: 'center' }}
+        >
+          <Ionicons name="close-circle" size={18} color={colors.muted} />
+        </Pressable>
+      ) : (
+        <View style={{ width: 12 }} />
+      )}
+    </View>
   );
 }

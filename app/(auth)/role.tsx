@@ -6,6 +6,7 @@ import { firstParam } from '../../src/data';
 import { colors } from '../../src/theme';
 import { AppText, Page, ScreenHeader } from '../../src/ui';
 import type { Role } from '../../src/types';
+import { openBecomePartner } from '../../src/website';
 
 const options: {
   role: Role;
@@ -44,12 +45,17 @@ export default function RoleScreen() {
           <Pressable
             key={option.role}
             accessibilityRole="button"
-            onPress={() =>
+            onPress={() => {
+              // New drivers apply on the website (Become a Partner page), not inside the app.
+              if (intent === 'signup' && option.role === 'driver') {
+                openBecomePartner();
+                return;
+              }
               router.push({
                 pathname: intent === 'login' ? '/login' : '/signup',
                 params: { role: option.role },
-              })
-            }
+              });
+            }}
             style={({ pressed }) => ({
               flexDirection: 'row',
               alignItems: 'center',

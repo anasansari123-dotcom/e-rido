@@ -8,6 +8,7 @@ import {
 import { Stack, usePathname } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useFonts } from 'expo-font';
+import * as SplashScreen from 'expo-splash-screen';
 import { useState } from 'react';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { Platform, Text, useWindowDimensions, View } from 'react-native';
@@ -71,6 +72,8 @@ export default function RootLayout() {
   });
 
   if (supabaseConfigError) {
+    // The intro video never mounts here, so release the native splash ourselves.
+    SplashScreen.hideAsync().catch(() => {});
     return (
       <View style={{ flex: 1, backgroundColor: colors.paper, alignItems: 'center', justifyContent: 'center', padding: 28 }}>
         <Text style={{ color: colors.ink, fontSize: 18, fontWeight: '700', textAlign: 'center' }}>

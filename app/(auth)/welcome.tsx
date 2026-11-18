@@ -5,6 +5,7 @@ import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import { colors } from '../../src/theme';
 import { AppText, Button, Wordmark } from '../../src/ui';
+import { openBecomePartner } from '../../src/website';
 
 const points = [
   { value: 'Live', label: 'Ride tracking' },
@@ -93,12 +94,11 @@ export default function WelcomeScreen() {
           gap: 10,
         }}
       >
-        <Button label="Get started" onPress={() => router.push({ pathname: '/role', params: { intent: 'signup' } })} />
         <Button
-          label="I already have an account"
-          variant="secondary"
+          label="Get started"
           onPress={() => router.push({ pathname: '/role', params: { intent: 'login' } })}
         />
+        <Button label="Become a driver partner" variant="secondary" onPress={openBecomePartner} />
       </View>
     </View>
   );

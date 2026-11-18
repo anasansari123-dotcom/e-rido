@@ -1,0 +1,18 @@
+import { Alert, Linking } from 'react-native';
+
+// Public MTUK website (the Next.js site). Driver / partner sign-ups happen there, not in the app.
+const WEBSITE_URL = (process.env.EXPO_PUBLIC_WEBSITE_URL || 'https://m-tuk.vercel.app').trim().replace(/\/+$/, '');
+
+export const PARTNER_URL = WEBSITE_URL ? `${WEBSITE_URL}/partner` : '';
+
+export async function openBecomePartner() {
+  if (!PARTNER_URL) {
+    Alert.alert('Not available', 'The partner sign-up link is not set up yet. Please try again later.');
+    return;
+  }
+  try {
+    await Linking.openURL(PARTNER_URL);
+  } catch {
+    Alert.alert('Could not open the website', `Please visit ${PARTNER_URL} in your browser.`);
+  }
+}

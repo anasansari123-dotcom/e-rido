@@ -5,10 +5,12 @@ import { Pressable, RefreshControl, ScrollView, Switch, View } from 'react-nativ
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { firstName, greeting, inr, statusMeta } from '../../../src/data';
+import { PartnerStatusCard, usePartnerApplication } from '../../../src/partner-status';
+import { useProfilePhoto } from '../../../src/profile-photo';
 import { RealMap } from '../../../src/real-map';
 import { useStore } from '../../../src/store';
 import { colors, shadow } from '../../../src/theme';
-import { AppText, Banner, Wordmark } from '../../../src/ui';
+import { AppText, Avatar, Banner, Wordmark } from '../../../src/ui';
 import { useCurrentLocation } from '../../../src/use-current-location';
 
 export default function DriverHome() {
@@ -17,6 +19,8 @@ export default function DriverHome() {
   const [refreshing, setRefreshing] = useState(false);
   const [message, setMessage] = useState('');
   const { place: currentLocation, error: locationError } = useCurrentLocation(true);
+  const kyc = usePartnerApplication(Boolean(user && !user.verified));
+  const photo = useProfilePhoto(user?.id);
   if (!user) return null;
 
   const today = driverRides.filter(
@@ -40,7 +44,7 @@ export default function DriverHome() {
             onRefresh={async () => {
               setRefreshing(true);
               setMessage('');
-              const result = await refreshRides();
+              const [result] = await Promise.all([refreshRides(), user.verified ? Promise.resolve() : kyc.reload()]);
               setRefreshing(false);
               if (!result.ok) setMessage(result.error);
             }}
@@ -52,9 +56,7 @@ export default function DriverHome() {
         contentContainerStyle={{ padding: 20, paddingBottom: 28 }}
       >
         {message ? <Banner message={message} /> : null}
-        {!user.verified ? (
-          <Banner message="Submit documents on the MTUK Nagar Ride website if you have not already. Pickup stays locked until admin verification." />
-        ) : null}
+        {!user.verified ? <PartnerStatusCard application={kyc.application} loaded={kyc.loaded} /> : null}
         {locationError ? <Banner message={locationError} /> : null}
         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
           <Wordmark size={22} />
@@ -64,15 +66,20 @@ export default function DriverHome() {
             </AppText>
           </View>
         </View>
-        <AppText color={colors.muted} style={{ marginTop: 22 }}>
-          {greeting()}
-        </AppText>
-        <AppText size={30} weight="extra" style={{ letterSpacing: -0.6 }}>
-          {firstName(user.name)}
-        </AppText>
-        <AppText size={13} color={colors.inkSoft} style={{ marginTop: 4 }}>
-          {user.vehicleNumber ?? 'Vehicle pending'} · {user.vehicleModel ?? 'E-Rickshaw'}
-        </AppText>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14, marginTop: 22 }}>
+          <Pressable accessibilityRole="button" accessibilityLabel="Open profile" onPress={() => router.push('/driver/profile')}>
+            <Avatar name={user.name} size={60} uri={photo} />
+          </Pressable>
+          <View style={{ flex: 1 }}>
+            <AppText color={colors.muted}>{greeting()}</AppText>
+            <AppText size={30} weight="extra" style={{ letterSpacing: -0.6 }} numberOfLines={1}>
+              {firstName(user.name)}
+            </AppText>
+            <AppText size={13} color={colors.inkSoft} style={{ marginTop: 4 }}>
+              {user.vehicleNumber ?? 'Vehicle pending'} · {user.vehicleModel ?? 'E-Rickshaw'}
+            </AppText>
+          </View>
+        </View>
 
         <View style={{ marginTop: 20, backgroundColor: colors.greenDark, borderRadius: 24, padding: 16, ...shadow }}>
           <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 14 }}>
@@ -112,8 +119,8 @@ export default function DriverHome() {
             {!user.verified
               ? 'Documents are in review. You can go online after MTUK approves your partner application.'
               : online
-                ? 'Riders nearby can request you.'
-                : 'You are hidden. Go online to receive requests.'}
+                ? 'Riders nearby can request you. While online, your live location is shared with MTUK and traffic police.'
+                : 'You are hidden and your location is not shared. Go online to receive requests.'}
           </AppText>
         </View>
 

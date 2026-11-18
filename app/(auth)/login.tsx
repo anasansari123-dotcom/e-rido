@@ -7,6 +7,7 @@ import { useStore } from '../../src/store';
 import { colors } from '../../src/theme';
 import { AppText, Banner, Button, Field, Page, ScreenHeader } from '../../src/ui';
 import type { Role } from '../../src/types';
+import { openBecomePartner } from '../../src/website';
 
 export default function LoginScreen() {
   const router = useRouter();
@@ -155,11 +156,16 @@ export default function LoginScreen() {
       )}
       <Pressable
         accessibilityRole="button"
-        onPress={() => router.replace({ pathname: '/signup', params: { role } })}
+        onPress={() =>
+          role === 'driver' ? openBecomePartner() : router.replace({ pathname: '/signup', params: { role } })
+        }
         style={{ marginTop: 18 }}
       >
         <AppText center color={colors.inkSoft}>
-          New to MTUK Nagar Ride? <AppText weight="bold" color={colors.green}>Create an account</AppText>
+          New to MTUK Nagar Ride?{' '}
+          <AppText weight="bold" color={colors.green}>
+            {role === 'driver' ? 'Become a partner' : 'Create an account'}
+          </AppText>
         </AppText>
       </Pressable>
       <Pressable

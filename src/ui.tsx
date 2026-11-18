@@ -356,7 +356,20 @@ export function ScreenHeader({
   );
 }
 
-export function Avatar({ name, size = 44, light = false }: { name: string; size?: number; light?: boolean }) {
+export function Avatar({
+  name,
+  size = 44,
+  light = false,
+  uri,
+}: {
+  name: string;
+  size?: number;
+  light?: boolean;
+  uri?: string | null;
+}) {
+  // Remember which link failed, so a fresh signed URL is tried again.
+  const [failedUri, setFailedUri] = useState<string | null>(null);
+  const showPhoto = Boolean(uri) && uri !== failedUri;
   return (
     <View
       style={{
@@ -366,11 +379,22 @@ export function Avatar({ name, size = 44, light = false }: { name: string; size?
         backgroundColor: light ? 'rgba(255,255,255,0.16)' : colors.blueSoft,
         alignItems: 'center',
         justifyContent: 'center',
+        overflow: 'hidden',
       }}
     >
-      <AppText weight="bold" size={Math.round(size * 0.34)} color={light ? '#FFFFFF' : colors.navy}>
-        {initials(name)}
-      </AppText>
+      {showPhoto ? (
+        <Image
+          source={{ uri: uri as string }}
+          style={{ width: size, height: size }}
+          resizeMode="cover"
+          accessibilityLabel={`${name} profile photo`}
+          onError={() => setFailedUri(uri ?? null)}
+        />
+      ) : (
+        <AppText weight="bold" size={Math.round(size * 0.34)} color={light ? '#FFFFFF' : colors.navy}>
+          {initials(name)}
+        </AppText>
+      )}
     </View>
   );
 }

@@ -1,11 +1,15 @@
 import { Ionicons } from '@expo/vector-icons';
-import { Image, StyleSheet, View } from 'react-native';
+import { useState } from 'react';
+import { Image, View } from 'react-native';
 
 import { companyAbout, founders } from '../src/about-content';
 import { colors } from '../src/theme';
 import { AppText, Page, ScreenHeader, SectionLabel, Surface } from '../src/ui';
 
 export default function AboutScreen() {
+  // All three founder cards are the same width; measured once from the first card.
+  const [photoWidth, setPhotoWidth] = useState(0);
+
   return (
     <Page bottomInset>
       <ScreenHeader title="About Us" fallback="/" />
@@ -99,13 +103,23 @@ export default function AboutScreen() {
             }}
           >
             {/* Fixed 4:5 frame so every photo has the same size, whatever its original shape. */}
-            <View style={{ width: '100%', aspectRatio: 4 / 5, backgroundColor: colors.paper, overflow: 'hidden' }}>
-              <Image
-                source={person.photo}
-                accessibilityLabel={`Photo of ${person.name}`}
-                resizeMode="cover"
-                style={StyleSheet.absoluteFill}
-              />
+            <View
+              onLayout={(event) => {
+                const width = Math.round(event.nativeEvent.layout.width);
+                if (width && width !== photoWidth) setPhotoWidth(width);
+              }}
+              style={{ width: '100%', aspectRatio: 4 / 5, backgroundColor: colors.paper, overflow: 'hidden' }}
+            >
+              {/* Explicit pixel size: percentage/absolute sizing lets the photo render at its
+                  natural 400x500 size on web and some Android devices (zoomed-in corner). */}
+              {photoWidth ? (
+                <Image
+                  source={person.photo}
+                  accessibilityLabel={`Photo of ${person.name}`}
+                  resizeMode="cover"
+                  style={{ width: photoWidth, height: Math.round((photoWidth * 5) / 4) }}
+                />
+              ) : null}
             </View>
             <View style={{ minHeight: 48, justifyContent: 'center', paddingHorizontal: 6, paddingVertical: 8 }}>
               <AppText size={12} weight="bold" center numberOfLines={2}>

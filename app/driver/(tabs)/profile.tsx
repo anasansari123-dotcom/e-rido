@@ -1,3 +1,4 @@
+import { useProfilePhoto } from '../../../src/profile-photo';
 import { formatPhone } from '../../../src/data';
 import { useStore } from '../../../src/store';
 import { colors } from '../../../src/theme';
@@ -6,12 +7,13 @@ import { View } from 'react-native';
 
 export default function DriverProfile() {
   const { user, logout, online } = useStore();
+  const photo = useProfilePhoto(user?.id);
   if (!user) return null;
 
   return (
     <Page>
       <View style={{ alignItems: 'center', marginBottom: 18 }}>
-        <Avatar name={user.name} size={72} />
+        <Avatar name={user.name} size={96} uri={photo} />
         <AppText size={24} weight="extra" style={{ marginTop: 12 }}>
           {user.name}
         </AppText>
