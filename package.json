@@ -44,7 +44,10 @@
     "lint": "expo lint",
     "typecheck": "tsc --noEmit",
     "check:maps": "node scripts/check-maps-config.cjs",
-    "check": "npm run typecheck && npm run lint && npm run check:maps"
+    "check": "npm run typecheck && npm run lint && npm run check:maps",
+    "check:doctor": "npx --yes expo-doctor@latest",
+    "check:bundle": "expo export --platform android --output-dir dist/precheck --clear",
+    "precheck": "npm run typecheck && npm run lint && npm run check:maps && npm run check:doctor && npm run check:bundle"
   },
   "private": true
 }

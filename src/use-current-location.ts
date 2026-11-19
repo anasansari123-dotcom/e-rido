@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Platform } from 'react-native';
 
 import type { Place } from './types';
+import { reverseGeocode } from '../utils/api';
 
 function addressParts(address: Location.LocationGeocodedAddress | undefined) {
   if (!address) return { name: 'Current location', area: 'GPS location' };
@@ -67,7 +68,23 @@ export function useCurrentLocation(auto = false) {
           address = undefined;
         }
       }
-      const label = addressParts(address);
+      let label = addressParts(address);
+      // Device geocoder often returns nothing (or only a plus code) — ask the server (Google).
+      const deviceLabelWeak =
+        !address || label.name === 'Current location' || /^[A-Z0-9]{4}\+[A-Z0-9]{2,}/.test(label.name);
+      if (deviceLabelWeak) {
+        try {
+          const result = await withTimeout(
+            reverseGeocode({ lat: position.coords.latitude, lng: position.coords.longitude }),
+            8000,
+          );
+          if (result.ok && result.data.place.name) {
+            label = { name: result.data.place.name, area: result.data.place.area || label.area };
+          }
+        } catch {
+          // Keep the device label.
+        }
+      }
       const current: Place = {
         id: 'current-location',
         name: label.name,

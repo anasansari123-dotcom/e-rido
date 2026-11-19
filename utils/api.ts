@@ -129,6 +129,12 @@ export async function getPlaceDetails(suggestion: PlaceSuggestion, session: stri
   };
 }
 
+// GPS point -> readable name (e.g. "Sector 18" / "Noida, Uttar Pradesh") from the server.
+export function reverseGeocode(near: { lat: number; lng: number }) {
+  const params = new URLSearchParams({ lat: near.lat.toFixed(5), lng: near.lng.toFixed(5) });
+  return apiRequest<{ place: { name: string; area: string } }>(`/maps/reverse?${params.toString()}`, { auth: true });
+}
+
 export type NearbyPlace = Place & { kind: string };
 
 // Popular places around the passenger's GPS position (server caches them per ~1 km area).

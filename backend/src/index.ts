@@ -217,6 +217,112 @@ app.get('/maps/places/:placeId', requireUser, async (req: AuthedRequest, res) =>
   }
 });
 
+// GPS point -> readable name ("Sector 18, Noida"). Uses Geocoding API first, then the nearest
+// Place as a fallback (Places is already enabled for search). Cached per ~100 m cell for a day.
+type ReverseLabel = { name: string; area: string };
+const reverseCache = new Map<string, { label: ReverseLabel; expires: number }>();
+const reverseTtlMs = 24 * 60 * 60_000;
+
+type GeocodeComponent = { long_name?: string; types?: string[] };
+
+function pickComponent(components: GeocodeComponent[], types: string[]) {
+  for (const type of types) {
+    const found = components.find((part) => part.types?.includes(type));
+    const text = cleanText(found?.long_name);
+    if (text) return text;
+  }
+  return '';
+}
+
+async function reverseWithGeocoding(center: { latitude: number; longitude: number }): Promise<ReverseLabel | null> {
+  const url = new URL('https://maps.googleapis.com/maps/api/geocode/json');
+  url.searchParams.set('latlng', `${center.latitude},${center.longitude}`);
+  url.searchParams.set('language', 'en');
+  url.searchParams.set('key', googleMapsServerKey ?? '');
+  const response = await callGoogle('Geocoding reverse', url, {});
+  if (!response?.ok) return null;
+  const payload = (await response.json()) as {
+    status?: string;
+    error_message?: string;
+    results?: { address_components?: GeocodeComponent[]; formatted_address?: string }[];
+  };
+  if (payload.status !== 'OK' || !payload.results?.length) {
+    console.warn(`Google Geocoding reverse returned ${payload.status ?? 'no status'}.`);
+    return null;
+  }
+  const components = payload.results[0].address_components ?? [];
+  const name = pickComponent(components, [
+    'premise',
+    'point_of_interest',
+    'neighborhood',
+    'sublocality_level_2',
+    'sublocality_level_1',
+    'route',
+    'locality',
+  ]);
+  const areaParts = [
+    pickComponent(components, ['sublocality_level_1', 'sublocality']),
+    pickComponent(components, ['locality', 'administrative_area_level_2']),
+    pickComponent(components, ['administrative_area_level_1']),
+  ].filter((part, index, all) => part && part !== name && all.indexOf(part) === index);
+  const area = areaParts.join(', ') || cleanText(payload.results[0].formatted_address);
+  return name ? { name, area } : null;
+}
+
+async function reverseWithPlaces(center: { latitude: number; longitude: number }): Promise<ReverseLabel | null> {
+  const response = await callGoogle('Places reverse', 'https://places.googleapis.com/v1/places:searchNearby', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Goog-Api-Key': googleMapsServerKey ?? '',
+      'X-Goog-FieldMask': 'places.displayName,places.shortFormattedAddress',
+    },
+    body: JSON.stringify({
+      maxResultCount: 1,
+      rankPreference: 'DISTANCE',
+      languageCode: 'en',
+      regionCode: 'in',
+      locationRestriction: { circle: { center, radius: 300 } },
+    }),
+  });
+  if (!response?.ok) return null;
+  const payload = (await response.json()) as {
+    places?: { displayName?: { text?: string }; shortFormattedAddress?: string }[];
+  };
+  const place = payload.places?.[0];
+  const name = cleanText(place?.displayName?.text);
+  return name ? { name, area: cleanText(place?.shortFormattedAddress) } : null;
+}
+
+app.get('/maps/reverse', requireUser, async (req: AuthedRequest, res) => {
+  if (!googleMapsServerKey) {
+    res.status(503).json({ error: 'Google Maps is not configured on the server.' });
+    return;
+  }
+  const center = readLatLng(req.query.lat, req.query.lng);
+  if (!center) {
+    res.status(400).json({ error: 'Your location is required.' });
+    return;
+  }
+  const key = `${center.latitude.toFixed(3)},${center.longitude.toFixed(3)}`;
+  const cached = reverseCache.get(key);
+  if (cached && cached.expires > Date.now()) {
+    res.json({ place: cached.label });
+    return;
+  }
+  try {
+    const label = (await reverseWithGeocoding(center)) ?? (await reverseWithPlaces(center));
+    if (!label) {
+      res.status(502).json({ error: 'Could not find a name for your location.' });
+      return;
+    }
+    reverseCache.set(key, { label, expires: Date.now() + reverseTtlMs });
+    res.json({ place: label });
+  } catch {
+    res.status(502).json({ error: 'Could not find a name for your location.' });
+  }
+});
+
 // Popular places near the passenger (station, bus stand, hospital, mall, college...), for the
 // home screen. Results are cached per ~1 km grid cell for 6 hours to keep Places billing low.
 type NearbyPlace = { id: string; name: string; area: string; lat: number; lng: number; kind: string };
