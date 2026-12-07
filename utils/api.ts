@@ -23,6 +23,11 @@ type RequestOptions = {
   auth?: boolean;
 };
 
+// Render's free plan can take ~50 s to wake up, so allow a generous wait before giving up.
+const REQUEST_TIMEOUT_MS = 60_000;
+export const NO_INTERNET_MESSAGE = 'No internet connection. Check your mobile data or Wi-Fi and try again.';
+export const SLOW_SERVER_MESSAGE = 'The server is taking too long to respond. Check your internet and try again.';
+
 export function getApiBaseUrl() {
   return apiUrl;
 }
@@ -46,18 +51,30 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
 
   const route = path.startsWith('/') ? path : `/${path}`;
   let response: Response;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   try {
     response = await fetch(`${apiUrl}${route}`, {
       method: options.method ?? 'GET',
       headers,
       body: options.body === undefined ? undefined : JSON.stringify(options.body),
+      signal: controller.signal,
     });
-  } catch {
-    return { ok: false, error: 'Could not reach the server. Check your connection.' };
+  } catch (error) {
+    clearTimeout(timer);
+    const timedOut = error instanceof Error && error.name === 'AbortError';
+    return { ok: false, error: timedOut ? SLOW_SERVER_MESSAGE : NO_INTERNET_MESSAGE };
   }
 
   let payload: unknown = null;
-  const text = await response.text();
+  let text = '';
+  try {
+    text = await response.text();
+  } catch {
+    clearTimeout(timer);
+    return { ok: false, status: response.status, error: NO_INTERNET_MESSAGE };
+  }
+  clearTimeout(timer);
   if (text) {
     try {
       payload = JSON.parse(text) as unknown;
@@ -67,11 +84,17 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
   }
 
   if (!response.ok) {
-    const fallback = response.status === 401 || response.status === 403
-      ? 'You are not authorized.'
-      : response.status >= 500
-        ? 'The server had a problem. Try again.'
-        : 'The request was rejected.';
+    const fallback = response.status === 401
+      ? 'Your session has expired. Please sign in again.'
+      : response.status === 403
+        ? 'You are not allowed to do this.'
+        : response.status === 429
+          ? 'Too many requests. Please wait a moment and try again.'
+          : response.status >= 500
+            ? 'The server is busy right now. Please try again in a moment.'
+            : 'Something went wrong. Please try again.';
+    // Render/proxy error pages are HTML, not JSON: never show their raw text.
+    if (payload === null) return { ok: false, status: response.status, error: fallback };
     return { ok: false, status: response.status, error: messageFromPayload(payload, fallback) };
   }
 
@@ -244,6 +267,24 @@ export function listMyRides() {
 
 export function getRide(id: string) {
   return apiRequest<{ ride: BookedRide }>(`/rides/${id}`, { auth: true });
+}
+
+export type DriverTracking = {
+  status: string;
+  target?: 'pickup' | 'drop';
+  // null when the driver's phone has not sent GPS in the last 2 minutes.
+  driver: { lat: number; lng: number; heading: number | null; updatedAt: string } | null;
+  meters?: number;
+  minutes?: number;
+  polyline?: string;
+  source?: 'route' | 'estimate';
+};
+
+// Passenger only: live driver position + distance/ETA to pickup (or to drop once riding).
+export function getDriverTracking(id: string) {
+  return apiRequest<{ tracking: DriverTracking | null }>(`/rides/${encodeURIComponent(id)}/driver-location`, {
+    auth: true,
+  });
 }
 
 export function acceptOpenRide(id: string) {

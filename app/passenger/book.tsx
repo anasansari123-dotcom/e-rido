@@ -11,6 +11,7 @@ import { colors, font, shadow } from '../../src/theme';
 import { AppText, Banner, Button, Page, ScreenHeader } from '../../src/ui';
 import type { Place } from '../../src/types';
 import { useCurrentLocation } from '../../src/use-current-location';
+import { LocationBanner } from '../../src/location-banner';
 import {
   getPlaceDetails,
   getRouteQuote,
@@ -82,7 +83,13 @@ export default function BookScreen() {
   const [resolvingPlace, setResolvingPlace] = useState(false);
   const [route, setRoute] = useState<{ key: string; quote: RouteQuote | null }>({ key: '', quote: null });
   const [pickupEdited, setPickupEdited] = useState(false);
-  const { place: currentLocation, loading: locating, error: locationError, locate } = useCurrentLocation(true);
+  const {
+    place: currentLocation,
+    loading: locating,
+    error: locationError,
+    canAskAgain,
+    locate,
+  } = useCurrentLocation(true);
 
   const { drop: dropParam, dropName, dropArea, dropLat, dropLng } = params;
   useEffect(() => {
@@ -335,7 +342,12 @@ export default function BookScreen() {
         <Banner tone="info" message="You already have a ride in progress. Finish or cancel it before booking another." />
       ) : null}
       {message ? <Banner message={message} /> : null}
-      {locationError ? <Banner message={locationError} /> : null}
+      <LocationBanner
+        message={locationError}
+        canAskAgain={canAskAgain}
+        loading={locating}
+        onRetry={() => void locate()}
+      />
       {samePlace ? <Banner message="Pickup and drop should be different places." /> : null}
 
       {/* While typing, the map is hidden so the suggestion popup stays above the keyboard. */}

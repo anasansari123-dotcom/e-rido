@@ -12,13 +12,20 @@ import { useStore } from '../../../src/store';
 import { colors, shadow } from '../../../src/theme';
 import { AppText, Avatar, Banner, Wordmark } from '../../../src/ui';
 import { useCurrentLocation } from '../../../src/use-current-location';
+import { LocationBanner } from '../../../src/location-banner';
 
 export default function DriverHome() {
   const router = useRouter();
   const { user, online, setOnline, driverRides, activeDriverRide, incoming, refreshRides } = useStore();
   const [refreshing, setRefreshing] = useState(false);
   const [message, setMessage] = useState('');
-  const { place: currentLocation, error: locationError } = useCurrentLocation(true);
+  const {
+    place: currentLocation,
+    error: locationError,
+    loading: locating,
+    canAskAgain,
+    locate,
+  } = useCurrentLocation(true);
   const kyc = usePartnerApplication(Boolean(user && !user.verified));
   const photo = useProfilePhoto(user?.id);
   if (!user) return null;
@@ -57,7 +64,12 @@ export default function DriverHome() {
       >
         {message ? <Banner message={message} /> : null}
         {!user.verified ? <PartnerStatusCard application={kyc.application} loaded={kyc.loaded} /> : null}
-        {locationError ? <Banner message={locationError} /> : null}
+        <LocationBanner
+          message={locationError}
+          canAskAgain={canAskAgain}
+          loading={locating}
+          onRetry={() => void locate()}
+        />
         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
           <Wordmark size={22} />
           <View style={{ backgroundColor: user.verified ? colors.mint : colors.goldSoft, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 5 }}>

@@ -11,6 +11,8 @@ export type RealMapProps = {
   pickup?: MapPoint;
   drop?: MapPoint;
   route?: MapPoint[];
+  // Live e-rickshaw position (passenger tracking screen).
+  driver?: MapPoint & { heading?: number | null };
   selected?: MapPoint;
   onSelect?: (point: MapPoint) => void;
   height?: number;

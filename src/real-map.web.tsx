@@ -11,6 +11,7 @@ export function RealMap({
   pickup,
   drop,
   selected,
+  driver,
   height = 180,
 }: RealMapProps) {
   const focus = selected ?? pickup ?? current ?? drop;
@@ -36,6 +37,11 @@ export function RealMap({
           ? `${focus.latitude.toFixed(5)}, ${focus.longitude.toFixed(5)}`
           : 'Allow location access to show your coordinates.'}
       </AppText>
+      {driver ? (
+        <AppText size={12} color={colors.green} weight="bold" center style={{ marginTop: 8 }}>
+          Driver live at {driver.latitude.toFixed(4)}, {driver.longitude.toFixed(4)}
+        </AppText>
+      ) : null}
       {drop ? (
         <AppText size={12} color={colors.inkSoft} center style={{ marginTop: 8 }}>
           Drop: {drop.title}

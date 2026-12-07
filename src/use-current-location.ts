@@ -1,13 +1,26 @@
 import * as Location from 'expo-location';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Platform } from 'react-native';
+import { AppState, Platform } from 'react-native';
 
 import type { Place } from './types';
 import { reverseGeocode } from '../utils/api';
 
+// House numbers ("12", "B-45"), "Unnamed Road" and plus codes (7JWV+2F) are not real place names.
+function isWeakName(text: string | null | undefined): boolean {
+  const value = text?.trim() ?? '';
+  return (
+    !value ||
+    /^[A-Z]?[\d\s,\-/#.]+[A-Z]?$/i.test(value) ||
+    /unnamed road/i.test(value) ||
+    /\b[23456789CFGHJMPQRVWX]{4,8}\+[23456789CFGHJMPQRVWX]{0,3}\b/.test(value)
+  );
+}
+
 function addressParts(address: Location.LocationGeocodedAddress | undefined) {
   if (!address) return { name: 'Current location', area: 'GPS location' };
-  const name = address.name || address.street || address.district || 'Current location';
+  const name =
+    [address.name, address.district, address.street, address.city].find((part) => !isWeakName(part)) ??
+    'Current location';
   const area =
     [address.district, address.city, address.subregion, address.region]
       .filter((part, index, all): part is string => Boolean(part) && all.indexOf(part) === index)
@@ -47,43 +60,53 @@ export function useCurrentLocation(auto = false) {
       if (permission.status !== 'granted') {
         setPlace(null);
         setError(permission.canAskAgain
-          ? 'Location access was declined. You can still browse the map without your position.'
-          : 'Location access is disabled. Enable it in app settings to show your position.');
+          ? 'Location permission is needed to set your pickup. Tap "Allow location" to try again.'
+          : 'Location permission is blocked. Open app settings and allow Location.');
         return null;
       }
       if (!(await Location.hasServicesEnabledAsync())) {
-        setPlace(null);
-        setError('Location services are off. Turn them on and try again. The map is still available.');
-        return null;
+        // Android: show the system "Turn on location" popup instead of only an error.
+        if (Platform.OS === 'android') {
+          try {
+            await Location.enableNetworkProviderAsync();
+          } catch {
+            // The user tapped "No thanks".
+          }
+        }
+        if (!(await Location.hasServicesEnabledAsync())) {
+          setPlace(null);
+          setError('Location (GPS) is off. Turn it on to set your pickup automatically.');
+          return null;
+        }
       }
 
       const position = await withTimeout(Location.getCurrentPositionAsync({
         accuracy: Location.Accuracy.High,
       }), 20000);
-      let address: Location.LocationGeocodedAddress | undefined;
-      if (Platform.OS !== 'web') {
-        try {
-          [address] = await withTimeout(Location.reverseGeocodeAsync(position.coords), 5000);
-        } catch {
-          address = undefined;
+      // Google (via our server) gives proper locality/landmark names; the phone's own geocoder
+      // often returns only a house number, "Unnamed Road" or a plus code, so it is the fallback.
+      let label: { name: string; area: string } | null = null;
+      try {
+        const result = await withTimeout(
+          reverseGeocode({ lat: position.coords.latitude, lng: position.coords.longitude }),
+          8000,
+        );
+        if (result.ok && !isWeakName(result.data.place.name)) {
+          label = { name: result.data.place.name, area: result.data.place.area || 'GPS location' };
         }
+      } catch {
+        // Fall back to the device geocoder below.
       }
-      let label = addressParts(address);
-      // Device geocoder often returns nothing (or only a plus code) — ask the server (Google).
-      const deviceLabelWeak =
-        !address || label.name === 'Current location' || /^[A-Z0-9]{4}\+[A-Z0-9]{2,}/.test(label.name);
-      if (deviceLabelWeak) {
-        try {
-          const result = await withTimeout(
-            reverseGeocode({ lat: position.coords.latitude, lng: position.coords.longitude }),
-            8000,
-          );
-          if (result.ok && result.data.place.name) {
-            label = { name: result.data.place.name, area: result.data.place.area || label.area };
+      if (!label) {
+        let address: Location.LocationGeocodedAddress | undefined;
+        if (Platform.OS !== 'web') {
+          try {
+            [address] = await withTimeout(Location.reverseGeocodeAsync(position.coords), 5000);
+          } catch {
+            address = undefined;
           }
-        } catch {
-          // Keep the device label.
         }
+        label = addressParts(address);
       }
       const current: Place = {
         id: 'current-location',
@@ -96,7 +119,7 @@ export function useCurrentLocation(auto = false) {
       return current;
     } catch {
       setPlace(null);
-      setError('Could not get your GPS location. Turn on location services and try again.');
+      setError('Could not get your GPS location. Move to an open area and tap "Try again".');
       return null;
     } finally {
       inFlight.current = false;
@@ -110,6 +133,19 @@ export function useCurrentLocation(auto = false) {
       void locate();
     }, 0);
     return () => clearTimeout(timer);
+  }, [auto, locate]);
+
+  // Coming back from Settings (or the GPS toggle) retries automatically.
+  const placeRef = useRef(place);
+  useEffect(() => {
+    placeRef.current = place;
+  }, [place]);
+  useEffect(() => {
+    if (!auto || Platform.OS === 'web') return;
+    const subscription = AppState.addEventListener('change', (status) => {
+      if (status === 'active' && !placeRef.current) void locate();
+    });
+    return () => subscription.remove();
   }, [auto, locate]);
 
   return { place, loading, error, canAskAgain, locate };

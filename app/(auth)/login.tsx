@@ -42,6 +42,7 @@ export default function LoginScreen() {
 
   async function submit() {
     setSubmitting(true);
+    setError('');
     setNotice('');
     const result = await login(email, password, accountRole);
     setSubmitting(false);

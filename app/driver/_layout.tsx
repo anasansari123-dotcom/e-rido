@@ -5,9 +5,12 @@ import { useStore } from '../../src/store';
 import { colors } from '../../src/theme';
 
 export default function DriverLayout() {
-  const { user, ready, online } = useStore();
-  // Live traffic map: only approved drivers, only while online.
-  useShareDriverLocation(Boolean(ready && user?.role === 'driver' && user.verified && online));
+  const { user, ready, online, activeDriverRide } = useStore();
+  // Live traffic map + passenger tracking: approved drivers, while online or on an active trip
+  // (the passenger watches the e-rickshaw approach even if the driver switched "offline").
+  useShareDriverLocation(
+    Boolean(ready && user?.role === 'driver' && user.verified && (online || activeDriverRide)),
+  );
   if (!ready) return null;
   if (!user) return <Redirect href="/welcome" />;
   if (user.role !== 'driver') return <Redirect href="/passenger" />;

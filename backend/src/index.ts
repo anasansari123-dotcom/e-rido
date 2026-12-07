@@ -225,16 +225,28 @@ const reverseTtlMs = 24 * 60 * 60_000;
 
 type GeocodeComponent = { long_name?: string; types?: string[] };
 
+// Names that are not useful to a rider: house numbers, "Unnamed Road", plus codes (7JWV+2F).
+function isWeakPlaceName(text: string) {
+  return (
+    !text ||
+    /^[\d\s,\-/#.]+[a-z]?$/i.test(text) ||
+    /unnamed road/i.test(text) ||
+    /\b[23456789CFGHJMPQRVWX]{4,8}\+[23456789CFGHJMPQRVWX]{0,3}\b/.test(text)
+  );
+}
+
 function pickComponent(components: GeocodeComponent[], types: string[]) {
   for (const type of types) {
     const found = components.find((part) => part.types?.includes(type));
     const text = cleanText(found?.long_name);
-    if (text) return text;
+    if (text && !isWeakPlaceName(text)) return text;
   }
   return '';
 }
 
-async function reverseWithGeocoding(center: { latitude: number; longitude: number }): Promise<ReverseLabel | null> {
+async function reverseWithGeocoding(
+  center: { latitude: number; longitude: number },
+): Promise<(ReverseLabel & { precise: boolean }) | null> {
   const url = new URL('https://maps.googleapis.com/maps/api/geocode/json');
   url.searchParams.set('latlng', `${center.latitude},${center.longitude}`);
   url.searchParams.set('language', 'en');
@@ -250,13 +262,18 @@ async function reverseWithGeocoding(center: { latitude: number; longitude: numbe
     console.warn(`Google Geocoding reverse returned ${payload.status ?? 'no status'}.`);
     return null;
   }
-  const components = payload.results[0].address_components ?? [];
+  // Google returns several results (exact address, street, neighbourhood, city...). The first one
+  // is often only a plus code or "Unnamed Road", so look through all of them, best type first.
+  const components = payload.results.flatMap((result) => result.address_components ?? []);
   const name = pickComponent(components, [
-    'premise',
     'point_of_interest',
+    'establishment',
+    'premise',
     'neighborhood',
+    'sublocality_level_3',
     'sublocality_level_2',
     'sublocality_level_1',
+    'sublocality',
     'route',
     'locality',
   ]);
@@ -266,7 +283,10 @@ async function reverseWithGeocoding(center: { latitude: number; longitude: numbe
     pickComponent(components, ['administrative_area_level_1']),
   ].filter((part, index, all) => part && part !== name && all.indexOf(part) === index);
   const area = areaParts.join(', ') || cleanText(payload.results[0].formatted_address);
-  return name ? { name, area } : null;
+  if (!name) return null;
+  // Only a city name? The caller then tries the nearby-place lookup for something more exact.
+  const precise = name !== pickComponent(components, ['locality', 'administrative_area_level_2']);
+  return { name, area, precise };
 }
 
 async function reverseWithPlaces(center: { latitude: number; longitude: number }): Promise<ReverseLabel | null> {
@@ -311,7 +331,13 @@ app.get('/maps/reverse', requireUser, async (req: AuthedRequest, res) => {
     return;
   }
   try {
-    const label = (await reverseWithGeocoding(center)) ?? (await reverseWithPlaces(center));
+    const geocoded = await reverseWithGeocoding(center);
+    const nearby = geocoded?.precise ? null : await reverseWithPlaces(center);
+    const label: ReverseLabel | null = nearby
+      ? { name: nearby.name, area: nearby.area || geocoded?.area || '' }
+      : geocoded
+        ? { name: geocoded.name, area: geocoded.area }
+        : null;
     if (!label) {
       res.status(502).json({ error: 'Could not find a name for your location.' });
       return;
@@ -444,53 +470,72 @@ function straightLineQuote(from: LatLng, to: LatLng): Quote {
 const quoteCache = new Map<string, { quote: Quote; expires: number }>();
 const quoteTtlMs = 15 * 60_000;
 
+function metersBetween(from: LatLng, to: LatLng) {
+  const toRad = (value: number) => (value * Math.PI) / 180;
+  const dLat = toRad(to.latitude - from.latitude);
+  const dLng = toRad(to.longitude - from.longitude);
+  const h =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(from.latitude)) * Math.cos(toRad(to.latitude)) * Math.sin(dLng / 2) ** 2;
+  return 6_371_000 * 2 * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
+// E-rickshaws are slower than the car estimate Google returns.
+const rickshawSlowdown = 1.3;
+
+type RoadRoute = { meters: number; seconds: number; polyline: string };
+
+// One Google Routes call. TRAFFIC_UNAWARE with distance, duration and polyline keeps this on
+// the Essentials SKU. Returns null when Google is not configured or fails.
+async function roadRoute(from: LatLng, to: LatLng): Promise<RoadRoute | null> {
+  if (!googleMapsServerKey) return null;
+  try {
+    const response = await callGoogle('Routes computeRoutes', 'https://routes.googleapis.com/directions/v2:computeRoutes', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Goog-Api-Key': googleMapsServerKey,
+        'X-Goog-FieldMask': 'routes.distanceMeters,routes.duration,routes.polyline.encodedPolyline',
+      },
+      body: JSON.stringify({
+        origin: { location: { latLng: from } },
+        destination: { location: { latLng: to } },
+        travelMode: 'DRIVE',
+        routingPreference: 'TRAFFIC_UNAWARE',
+        languageCode: 'en-IN',
+        units: 'METRIC',
+      }),
+    });
+    if (!response?.ok) return null;
+    const payload = (await response.json()) as {
+      routes?: { distanceMeters?: number; duration?: string; polyline?: { encodedPolyline?: string } }[];
+    };
+    const route = payload.routes?.[0];
+    const meters = readNumber(route?.distanceMeters);
+    const seconds = readNumber(cleanText(route?.duration).replace(/s$/, ''));
+    if (meters === null || seconds === null) return null;
+    return { meters, seconds, polyline: cleanText(route?.polyline?.encodedPolyline) };
+  } catch {
+    return null;
+  }
+}
+
 async function quoteBetween(from: LatLng, to: LatLng): Promise<Quote> {
   const key = [from.latitude, from.longitude, to.latitude, to.longitude].map((value) => value.toFixed(5)).join(',');
   const cached = quoteCache.get(key);
   if (cached && cached.expires > Date.now()) return cached.quote;
 
   let quote = straightLineQuote(from, to);
-  if (googleMapsServerKey) {
-    try {
-      // TRAFFIC_UNAWARE with distance, duration and polyline keeps this on the Essentials SKU.
-      const response = await callGoogle('Routes computeRoutes', 'https://routes.googleapis.com/directions/v2:computeRoutes', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Goog-Api-Key': googleMapsServerKey,
-          'X-Goog-FieldMask': 'routes.distanceMeters,routes.duration,routes.polyline.encodedPolyline',
-        },
-        body: JSON.stringify({
-          origin: { location: { latLng: from } },
-          destination: { location: { latLng: to } },
-          travelMode: 'DRIVE',
-          routingPreference: 'TRAFFIC_UNAWARE',
-          languageCode: 'en-IN',
-          units: 'METRIC',
-        }),
-      });
-      if (response?.ok) {
-        const payload = (await response.json()) as {
-          routes?: { distanceMeters?: number; duration?: string; polyline?: { encodedPolyline?: string } }[];
-        };
-        const route = payload.routes?.[0];
-        const meters = readNumber(route?.distanceMeters);
-        const seconds = readNumber(cleanText(route?.duration).replace(/s$/, ''));
-        if (meters !== null && seconds !== null) {
-          const distanceKm = Math.round(Math.max(meters / 1000, 0.8) * 10) / 10;
-          quote = {
-            distanceKm,
-            // E-rickshaws are slower than the car estimate Google returns.
-            minutes: Math.max(6, Math.round((seconds / 60) * 1.3)),
-            fare: fareFor(distanceKm),
-            polyline: cleanText(route?.polyline?.encodedPolyline),
-            source: 'route',
-          };
-        }
-      }
-    } catch {
-      // Fall back to the straight-line estimate.
-    }
+  const route = await roadRoute(from, to);
+  if (route) {
+    const distanceKm = Math.round(Math.max(route.meters / 1000, 0.8) * 10) / 10;
+    quote = {
+      distanceKm,
+      minutes: Math.max(6, Math.round((route.seconds / 60) * rickshawSlowdown)),
+      fare: fareFor(distanceKm),
+      polyline: route.polyline,
+      source: 'route',
+    };
   }
 
   if (quoteCache.size > 5000) quoteCache.clear();
@@ -695,6 +740,42 @@ app.post('/rides', requireUser, async (req: AuthedRequest, res) => {
   res.status(201).json({ ride: toRide(data) });
 });
 
+// A ride that is still open 24 hours after booking (nobody accepted it, the driver accepted but
+// never picked up, or the trip was never marked complete) is closed automatically, so it stops
+// showing as the active ride on both the passenger and the service provider screens.
+const RIDE_EXPIRY_MS = 24 * 60 * 60 * 1000;
+const OPEN_RIDE_STATUSES = ['requested', 'accepted', 'arriving', 'ongoing'];
+const EXPIRED_RIDE_REASON = 'Closed automatically: the ride was not completed within 24 hours.';
+
+function rideExpiryCutoff() {
+  return new Date(Date.now() - RIDE_EXPIRY_MS).toISOString();
+}
+
+async function expireStaleRides(token: string, column: 'passenger_id' | 'driver_id', userId: string) {
+  const now = new Date().toISOString();
+  const close = (withReason: boolean) =>
+    userClient(token)
+      .from('rides')
+      .update({
+        status: 'cancelled',
+        cancelled_at: now,
+        updated_at: now,
+        ...(withReason ? { cancel_reason: EXPIRED_RIDE_REASON, cancelled_by: 'system' } : null),
+      })
+      .eq(column, userId)
+      .in('status', OPEN_RIDE_STATUSES)
+      .lt('created_at', rideExpiryCutoff());
+  try {
+    let { error } = await close(true);
+    if (error && (error.code === '42703' || error.code === 'PGRST204')) {
+      ({ error } = await close(false));
+    }
+    if (error) console.warn(`Could not close stale rides: ${error.message}`);
+  } catch (error) {
+    console.warn('Could not close stale rides.', error);
+  }
+}
+
 app.get('/rides/open', requireUser, async (req: AuthedRequest, res) => {
   const user = req.authUser;
   const token = req.accessToken;
@@ -710,6 +791,7 @@ app.get('/rides/open', requireUser, async (req: AuthedRequest, res) => {
     .from('rides')
     .select(rideColumns)
     .eq('status', 'requested')
+    .gte('created_at', rideExpiryCutoff())
     .order('created_at', { ascending: true });
   if (error) {
     res.status(503).json({ error: tableSaveError('rides', error.message, error.code) });
@@ -726,6 +808,7 @@ app.get('/rides/mine', requireUser, async (req: AuthedRequest, res) => {
     return;
   }
   const column = isDriver(user) ? 'driver_id' : 'passenger_id';
+  await expireStaleRides(token, column, user.id);
   const { data, error } = await userClient(token)
     .from('rides')
     .select(rideColumns)
@@ -737,6 +820,121 @@ app.get('/rides/mine', requireUser, async (req: AuthedRequest, res) => {
     return;
   }
   res.json({ rides: (data ?? []).map((row) => toRide(row, !isDriver(user))) });
+});
+
+// Live tracking for the passenger: where the driver is, how far, and how long until pickup
+// (or until drop once the ride has started). The app polls this every few seconds.
+//
+// Google Routes is called only when the driver has moved > 250 m or 90 s have passed since the
+// last call for that ride; in between, the ETA is scaled by the remaining straight-line
+// distance, so it keeps counting down smoothly without extra billing.
+type EtaSnapshot = {
+  target: 'pickup' | 'drop';
+  from: LatLng;
+  straightMeters: number;
+  route: RoadRoute | null;
+  at: number;
+};
+const etaCache = new Map<string, EtaSnapshot>();
+const etaRefreshMs = 90_000;
+const etaRefreshMeters = 250;
+const arrivedMeters = 60;
+// Straight-line fallback: roads are ~1.35x longer; an e-rickshaw averages ~15 km/h in town.
+const fallbackRoadFactor = 1.35;
+const fallbackMetersPerMinute = 250;
+
+app.get('/rides/:id/driver-location', requireUser, async (req: AuthedRequest, res) => {
+  const user = req.authUser;
+  const token = req.accessToken;
+  const id = req.params.id;
+  if (!user || !token || typeof id !== 'string' || !/^[0-9a-f-]{36}$/i.test(id)) {
+    res.status(400).json({ error: 'Ride not found.' });
+    return;
+  }
+  const client = userClient(token);
+  const { data: ride, error: rideError } = await client
+    .from('rides')
+    .select('id, passenger_id, status, pickup_lat, pickup_lng, drop_lat, drop_lng')
+    .eq('id', id)
+    .maybeSingle();
+  if (rideError) {
+    res.status(503).json({ error: tableSaveError('rides', rideError.message, rideError.code) });
+    return;
+  }
+  if (!ride || ride.passenger_id !== user.id) {
+    res.status(404).json({ error: 'Ride not found.' });
+    return;
+  }
+  const status = String(ride.status);
+  if (!['accepted', 'arriving', 'ongoing'].includes(status)) {
+    etaCache.delete(id);
+    res.json({ tracking: null });
+    return;
+  }
+
+  const { data: rows, error } = await client.rpc('ride_driver_location', { p_ride_id: id });
+  if (error) {
+    console.warn(`ride_driver_location failed: ${error.code ?? ''} ${error.message}`);
+    res.status(503).json({ error: 'Live location is not available right now.' });
+    return;
+  }
+  const fix = (Array.isArray(rows) ? rows[0] : null) as
+    | { lat: number; lng: number; heading: number | null; updated_at: string }
+    | null;
+  if (!fix) {
+    // Driver app closed / no GPS in the last 2 minutes.
+    res.json({ tracking: { status, driver: null } });
+    return;
+  }
+
+  const target: 'pickup' | 'drop' = status === 'ongoing' ? 'drop' : 'pickup';
+  const goal: LatLng =
+    target === 'drop'
+      ? { latitude: Number(ride.drop_lat), longitude: Number(ride.drop_lng) }
+      : { latitude: Number(ride.pickup_lat), longitude: Number(ride.pickup_lng) };
+  const here: LatLng = { latitude: fix.lat, longitude: fix.lng };
+  const straightMeters = metersBetween(here, goal);
+
+  let snapshot = etaCache.get(id);
+  const stale =
+    !snapshot ||
+    snapshot.target !== target ||
+    Date.now() - snapshot.at > etaRefreshMs ||
+    metersBetween(snapshot.from, here) > etaRefreshMeters;
+  if (stale && straightMeters > arrivedMeters) {
+    snapshot = { target, from: here, straightMeters, route: await roadRoute(here, goal), at: Date.now() };
+    if (etaCache.size > 2000) etaCache.clear();
+    etaCache.set(id, snapshot);
+  }
+
+  let meters: number;
+  let minutes: number;
+  let polyline = '';
+  if (straightMeters <= arrivedMeters) {
+    meters = Math.round(straightMeters);
+    minutes = 0;
+  } else if (snapshot?.route && snapshot.target === target) {
+    // Scale the last road route by how much closer the driver is now.
+    const ratio = snapshot.straightMeters > 0 ? Math.min(1.2, straightMeters / snapshot.straightMeters) : 1;
+    meters = Math.round(snapshot.route.meters * ratio);
+    minutes = Math.max(1, Math.round(((snapshot.route.seconds * ratio) / 60) * rickshawSlowdown));
+    polyline = snapshot.route.polyline;
+  } else {
+    meters = Math.round(straightMeters * fallbackRoadFactor);
+    minutes = Math.max(1, Math.round(meters / fallbackMetersPerMinute));
+  }
+
+  res.json({
+    tracking: {
+      status,
+      target,
+      driver: { lat: fix.lat, lng: fix.lng, heading: fix.heading, updatedAt: fix.updated_at },
+      meters,
+      minutes,
+      polyline,
+      source: snapshot?.route ? 'route' : 'estimate',
+    },
+  });
 });
 
 app.get('/rides/:id', requireUser, async (req: AuthedRequest, res) => {
@@ -810,6 +1008,7 @@ app.post('/rides/:id/accept', requireUser, async (req: AuthedRequest, res) => {
     })
     .eq('id', id)
     .eq('status', 'requested')
+    .gte('created_at', rideExpiryCutoff())
     .is('driver_id', null)
     .select(rideColumns)
     .maybeSingle();

@@ -1,3 +1,4 @@
+import { MaterialCommunityIcons } from '@expo/vector-icons';
 import Constants from 'expo-constants';
 import * as Location from 'expo-location';
 import { Component, type ReactNode, useEffect, useRef, useState } from 'react';
@@ -57,11 +58,37 @@ function regionFor(points: MapPoint[]): Region {
   };
 }
 
+// E-rickshaw marker. Re-renders the native bitmap only briefly after it mounts, so a marker
+// that moves every few seconds stays cheap on Android.
+function DriverMarker({ point }: { point: NonNullable<RealMapProps['driver']> }) {
+  const [tracks, setTracks] = useState(true);
+  useEffect(() => {
+    const timer = setTimeout(() => setTracks(false), 800);
+    return () => clearTimeout(timer);
+  }, []);
+  return (
+    <Marker
+      coordinate={point}
+      title={point.title ?? 'Your driver'}
+      anchor={{ x: 0.5, y: 0.5 }}
+      tracksViewChanges={tracks}
+      zIndex={10}
+    >
+      <View style={styles.driverHalo}>
+        <View style={styles.driverDot}>
+          <MaterialCommunityIcons name="rickshaw-electric" size={20} color={colors.white} />
+        </View>
+      </View>
+    </Marker>
+  );
+}
+
 function NativeMap({
   current,
   pickup,
   drop,
   route,
+  driver,
   selected,
   onSelect,
   onRetry,
@@ -71,9 +98,10 @@ function NativeMap({
   const [loaded, setLoaded] = useState(false);
   const [timedOut, setTimedOut] = useState(false);
   const [locationAllowed, setLocationAllowed] = useState(false);
-  const points = [pickup, drop, current, ...(route ?? [])].filter((point): point is MapPoint => Boolean(point));
+  const points = [pickup, drop, current, driver, ...(route ?? [])].filter((point): point is MapPoint => Boolean(point));
   const region = regionFor(points);
-  const regionKey = `${region.latitude.toFixed(5)},${region.longitude.toFixed(5)},${region.latitudeDelta.toFixed(4)},${region.longitudeDelta.toFixed(4)}`;
+  // Rounded so a driver moving a few metres does not re-centre the map every update.
+  const regionKey = `${region.latitude.toFixed(3)},${region.longitude.toFixed(3)},${region.latitudeDelta.toFixed(3)},${region.longitudeDelta.toFixed(3)}`;
   const [initialRegion] = useState(region);
 
   // Move the existing map instead of remounting it whenever the stops change.
@@ -138,6 +166,7 @@ function NativeMap({
         {pickup ? <Marker coordinate={pickup} title={pickup.title ?? 'Pickup'} pinColor={colors.green} /> : null}
         {drop ? <Marker coordinate={drop} title={drop.title ?? 'Drop'} pinColor={colors.gold} /> : null}
         {selected ? <Marker coordinate={selected} title={selected.title ?? 'Selected location'} /> : null}
+        {driver ? <DriverMarker point={driver} /> : null}
       </MapView>
       {!loaded ? (
         <View pointerEvents={timedOut ? 'auto' : 'none'} style={styles.overlay}>
@@ -209,4 +238,22 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   message: { color: colors.ink, textAlign: 'center', fontSize: 13 },
+  driverHalo: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: 'rgba(0, 168, 79, 0.22)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  driverDot: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: colors.green,
+    borderWidth: 2,
+    borderColor: colors.white,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
 });

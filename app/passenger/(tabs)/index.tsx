@@ -11,6 +11,7 @@ import { colors, shadow } from '../../../src/theme';
 import type { Ride } from '../../../src/types';
 import { AppText, Avatar, Banner, PulseDot, SectionLabel, StatusPill, Wordmark } from '../../../src/ui';
 import { useCurrentLocation } from '../../../src/use-current-location';
+import { LocationBanner } from '../../../src/location-banner';
 import { getNearbyPlaces, type NearbyPlace } from '../../../utils/api';
 
 type Icon = keyof typeof Ionicons.glyphMap;
@@ -103,7 +104,13 @@ export default function PassengerHome() {
   const { user, activePassengerRide, passengerRides, refreshRides } = useStore();
   const [refreshing, setRefreshing] = useState(false);
   const [message, setMessage] = useState('');
-  const { place: currentLocation, error: locationError } = useCurrentLocation(true);
+  const {
+    place: currentLocation,
+    error: locationError,
+    loading: locating,
+    canAskAgain,
+    locate,
+  } = useCurrentLocation(true);
   const here = useMemo<Point | null>(
     () => (currentLocation ? { lat: currentLocation.lat, lng: currentLocation.lng } : null),
     [currentLocation],
@@ -139,7 +146,12 @@ export default function PassengerHome() {
         contentContainerStyle={{ padding: 20, paddingBottom: 28 }}
       >
         {message ? <Banner message={message} /> : null}
-        {locationError ? <Banner message={locationError} /> : null}
+        <LocationBanner
+          message={locationError}
+          canAskAgain={canAskAgain}
+          loading={locating}
+          onRetry={() => void locate()}
+        />
         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
           <Wordmark size={22} />
           <Pressable

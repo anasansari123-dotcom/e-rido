@@ -14,6 +14,7 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { Platform, Text, useWindowDimensions, View } from 'react-native';
 
 import { IntroVideo } from '../src/intro-video';
+import { usePushNotifications } from '../src/push-notifications';
 import { StoreProvider, useStore } from '../src/store';
 import { colors } from '../src/theme';
 import { supabaseConfigError } from '../utils/supabase';
@@ -44,10 +45,11 @@ function Frame({ children }: { children: React.ReactNode }) {
 }
 
 function RootNavigator({ fontsReady }: { fontsReady: boolean }) {
-  const { ready } = useStore();
+  const { ready, user } = useStore();
   const pathname = usePathname();
   const [introDone, setIntroDone] = useState(false);
   const booting = !fontsReady || !ready || !introDone;
+  usePushNotifications(user?.id ?? null, user?.role ?? null, !booting);
 
   return (
     <View style={{ flex: 1 }}>

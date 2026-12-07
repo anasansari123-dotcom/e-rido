@@ -12,11 +12,13 @@ import {
   getProvider,
   savePassenger,
   saveProvider,
+  NO_INTERNET_MESSAGE,
   type BookedRide,
 } from '../utils/api';
 import { supabase } from '../utils/supabase';
-import { isDriverOpen, isPassengerOpen, normalizePhone } from './data';
+import { expireStaleRides, isDriverOpen, isPassengerOpen, isRideExpired, normalizePhone } from './data';
 import type { Account, PublicAccount, Ride, RideStatus, Role, SignupInput } from './types';
+import { unregisterPushToken } from './push-notifications';
 import { goOffline } from './share-location';
 
 // v2: earlier builds cached sample accounts and rides under eride.v1; a new key leaves them behind.
@@ -148,9 +150,9 @@ function bookedToRide(ride: BookedRide): Ride {
 }
 
 function mergeRides(local: Ride[], server: Ride[]) {
-  if (server.length === 0) return local;
+  if (server.length === 0) return expireStaleRides(local);
   const serverIds = new Set(server.map((ride) => ride.id));
-  return [...server, ...local.filter((ride) => !serverIds.has(ride.id))];
+  return expireStaleRides([...server, ...local.filter((ride) => !serverIds.has(ride.id))]);
 }
 
 async function withProviderStatus(account: Account): Promise<Account> {
@@ -178,8 +180,36 @@ function upsertAccount(accounts: Account[], account: Account) {
   return next;
 }
 
+function isNetworkMessage(text: string) {
+  return (
+    text.includes('network request failed') ||
+    text.includes('failed to fetch') ||
+    text.includes('fetch failed') ||
+    text.includes('network error') ||
+    text.includes('networkerror') ||
+    text.includes('load failed') ||
+    text.includes('timed out') ||
+    text.includes('timeout') ||
+    text.includes('aborted')
+  );
+}
+
+// Runs a Supabase auth call; a thrown network error becomes a friendly message, not a crash.
+async function guarded(run: () => Promise<Result>): Promise<Result> {
+  try {
+    return await run();
+  } catch (error) {
+    return { ok: false, error: authError(error instanceof Error ? error.message : '') };
+  }
+}
+
 function authError(message: string) {
   const text = message.toLowerCase();
+  if (!text.trim()) return 'Something went wrong. Please try again.';
+  if (isNetworkMessage(text)) return NO_INTERNET_MESSAGE;
+  if (text.includes('504') || text.includes('502') || text.includes('503') || text.includes('gateway')) {
+    return 'The server is busy right now. Please try again in a moment.';
+  }
   if (text.includes('invalid login')) return 'Email or password does not match.';
   if (text.includes('email not confirmed')) return 'Confirm your email first, then sign in.';
   if (text.includes('already registered')) return 'This email is already registered. Try signing in.';
@@ -225,6 +255,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           if (isPersisted(parsed)) {
             base = {
               ...parsed,
+              rides: expireStaleRides(parsed.rides),
               dismissed: parsed.dismissed ?? {},
               online: parsed.online ?? true,
             };
@@ -294,7 +325,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       .sort((a, b) => +new Date(b.createdAt) - +new Date(a.createdAt));
   }, [state.rides, user]);
 
-  const activePassengerRide = passengerRides.find((ride) => isPassengerOpen(ride.status)) ?? null;
+  const activePassengerRide = passengerRides.find((ride) => isPassengerOpen(ride.status) && !isRideExpired(ride)) ?? null;
 
   const driverRides = useMemo(() => {
     if (!user || user.role !== 'driver') return [];
@@ -303,13 +334,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       .sort((a, b) => +new Date(b.createdAt) - +new Date(a.createdAt));
   }, [state.rides, user]);
 
-  const activeDriverRide = driverRides.find((ride) => isDriverOpen(ride.status)) ?? null;
+  const activeDriverRide = driverRides.find((ride) => isDriverOpen(ride.status) && !isRideExpired(ride)) ?? null;
 
   const incoming = useMemo(() => {
     if (!user || user.role !== 'driver' || !user.verified || !state.online) return [];
     const hidden = new Set(state.dismissed[user.phone] ?? []);
     return openRequests
-      .filter((ride) => ride.status === 'requested' && !hidden.has(ride.id))
+      .filter((ride) => ride.status === 'requested' && !isRideExpired(ride) && !hidden.has(ride.id))
       .sort((a, b) => +new Date(a.createdAt) - +new Date(b.createdAt));
   }, [openRequests, state.dismissed, state.online, user]);
 
@@ -396,18 +427,18 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     return { ok: true };
   }, [rememberAccount]);
 
-  const login = useCallback(async (email: string, password: string, role: Role): Promise<Result> => {
-    const { data, error } = await supabase.auth.signInWithPassword({
-      email: email.trim().toLowerCase(),
-      password,
-    });
+  const login = useCallback((email: string, password: string, role: Role): Promise<Result> => guarded(async () => {
+    const cleaned = email.trim().toLowerCase();
+    if (!/^\S+@\S+\.\S+$/.test(cleaned)) return { ok: false, error: 'Enter a valid email.' };
+    if (!password) return { ok: false, error: 'Enter your password.' };
+    const { data, error } = await supabase.auth.signInWithPassword({ email: cleaned, password });
     if (error || !data.user) {
       return { ok: false, error: authError(error?.message ?? 'Could not sign in.') };
     }
     return startSession(data.user, role);
-  }, [startSession]);
+  }), [startSession]);
 
-  const sendEmailOtp = useCallback(async (email: string, kind: 'login' | 'signup' = 'login', role?: Role): Promise<Result> => {
+  const sendEmailOtp = useCallback((email: string, kind: 'login' | 'signup' = 'login', role?: Role): Promise<Result> => guarded(async () => {
     const cleaned = email.trim().toLowerCase();
     if (!/^\S+@\S+\.\S+$/.test(cleaned)) {
       return { ok: false, error: 'Enter a valid email.' };
@@ -424,9 +455,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     });
     if (error) return { ok: false, error: authError(error.message) };
     return { ok: true, pendingOtp: true };
-  }, []);
+  }), []);
 
-  const verifyEmailOtp = useCallback(async (email: string, code: string, role: Role, mode: 'login' | 'signup' = 'login'): Promise<Result> => {
+  const verifyEmailOtp = useCallback((email: string, code: string, role: Role, mode: 'login' | 'signup' = 'login'): Promise<Result> => guarded(async () => {
     const cleaned = email.trim().toLowerCase();
     const token = code.replace(/\s/g, '');
     if (!/^\d{6,8}$/.test(token)) {
@@ -449,9 +480,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       return startSession(data.user, role);
     }
     return { ok: false, error: authError(lastMessage) };
-  }, [startSession]);
+  }), [startSession]);
 
-  const signup = useCallback(async (input: SignupInput): Promise<Result> => {
+  const signup = useCallback((input: SignupInput): Promise<Result> => guarded(async () => {
     const phone = normalizePhone(input.phone);
     const { data: current, error: currentError } = await supabase.auth.getUser();
     if (currentError || !current.user) {
@@ -472,13 +503,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       return { ok: false, error: authError(error?.message ?? 'Could not create the account.') };
     }
     return startSession(data.user, input.role);
-  }, [startSession]);
+  }), [startSession]);
 
   const logout = useCallback(() => {
     const session = stateRef.current.accounts.find((item) => item.id === stateRef.current.sessionId);
     // Remove the driver from the traffic map while the session can still do it.
     const offline = session?.role === 'driver' ? goOffline() : Promise.resolve();
-    offline.finally(() => supabase.auth.signOut().catch(() => {}));
+    // Stop ride alerts for this account on this phone before the session ends.
+    Promise.allSettled([offline, unregisterPushToken()]).finally(() => supabase.auth.signOut().catch(() => {}));
     // Drop this account's cached rides so the next person on the device starts clean.
     setState((current) => ({ ...current, sessionId: null, rides: [], dismissed: {} }));
     setOpenRequests([]);
@@ -490,7 +522,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       return { ok: false as const, error: 'Sign in as a passenger to book.' };
     }
     const alreadyActive = stateRef.current.rides.some(
-      (ride) => ride.passengerPhone === session.phone && isPassengerOpen(ride.status),
+      (ride) => ride.passengerPhone === session.phone && isPassengerOpen(ride.status) && !isRideExpired(ride),
     );
     if (alreadyActive) return { ok: false as const, error: 'You already have a ride in progress.' };
     const result = await createRide(input);
@@ -504,7 +536,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     const session = stateRef.current.accounts.find((item) => item.id === stateRef.current.sessionId);
     if (!session || session.role !== 'driver' || !session.verified || !stateRef.current.online) return false;
     const busy = stateRef.current.rides.some(
-      (ride) => ride.driverPhone === session.phone && isDriverOpen(ride.status),
+      (ride) => ride.driverPhone === session.phone && isDriverOpen(ride.status) && !isRideExpired(ride),
     );
     if (busy) return false;
     const result = await acceptOpenRide(id);

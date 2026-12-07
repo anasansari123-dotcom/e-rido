@@ -7,9 +7,9 @@ import { supabase } from '../utils/supabase';
 // police can see the e-rickshaw on the live traffic map. Foreground only: when the app is
 // closed or in the background nothing is sent, and the website hides positions older than
 // 10 minutes.
-const SEND_EVERY_MS = 15_000; // at most one write per 15 s while moving
+const SEND_EVERY_MS = 5_000; // at most one write per 5 s while moving, so the map glides smoothly
 const HEARTBEAT_MS = 60_000; // re-send while parked so the marker does not go stale
-const MIN_MOVE_METERS = 25;
+const MIN_MOVE_METERS = 8;
 
 type Fix = { lat: number; lng: number; heading: number | null; speed: number | null; accuracy: number | null };
 
@@ -70,7 +70,7 @@ export function useShareDriverLocation(active: boolean) {
       const permission = await Location.getForegroundPermissionsAsync();
       if (!alive || permission.status !== 'granted') return;
       subscription = await Location.watchPositionAsync(
-        { accuracy: Location.Accuracy.High, timeInterval: 10_000, distanceInterval: 15 },
+        { accuracy: Location.Accuracy.High, timeInterval: 3_000, distanceInterval: 5 },
         (position) => {
           latest.current = {
             lat: position.coords.latitude,

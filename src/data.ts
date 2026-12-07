@@ -41,6 +41,30 @@ export function isDriverOpen(status: RideStatus) {
   return DRIVER_OPEN.has(status);
 }
 
+// A ride that never finished (accepted but never picked up, never accepted, or never marked
+// complete) stops counting as active 24 hours after it was booked. The server closes it too;
+// this keeps the app clean on cached data and before the server catches up.
+export const RIDE_EXPIRY_MS = 24 * 60 * 60 * 1000;
+
+export function isRideExpired(ride: { status: RideStatus; createdAt: string }, now = Date.now()) {
+  if (!PASSENGER_OPEN.has(ride.status)) return false;
+  const created = new Date(ride.createdAt).getTime();
+  return Number.isFinite(created) && now - created >= RIDE_EXPIRY_MS;
+}
+
+export function expireStaleRides<T extends { status: RideStatus; createdAt: string; cancelledAt?: string }>(
+  rides: T[],
+  now = Date.now(),
+): T[] {
+  let changed = false;
+  const next = rides.map((ride) => {
+    if (!isRideExpired(ride, now)) return ride;
+    changed = true;
+    return { ...ride, status: 'cancelled' as RideStatus, cancelledAt: ride.cancelledAt ?? new Date(now).toISOString() };
+  });
+  return changed ? next : rides;
+}
+
 export function normalizePhone(input: string) {
   let digits = input.replace(/\D/g, '');
   if (digits.length === 12 && digits.startsWith('91')) digits = digits.slice(2);

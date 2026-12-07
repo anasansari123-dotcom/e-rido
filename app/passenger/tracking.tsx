@@ -1,4 +1,4 @@
-import { Ionicons } from '@expo/vector-icons';
+import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useState } from 'react';
 import { Platform, Pressable, TextInput, View } from 'react-native';
@@ -8,6 +8,8 @@ import { RealMap } from '../../src/real-map';
 import { useStore } from '../../src/store';
 import { colors, font } from '../../src/theme';
 import type { RideStatus } from '../../src/types';
+import { formatArrival, formatDistance, useDriverTracking } from '../../src/use-driver-tracking';
+import type { DriverTracking } from '../../utils/api';
 import {
   AppText,
   Avatar,
@@ -56,6 +58,8 @@ export default function TrackingScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [message, setMessage] = useState('');
   const canCancel = ride?.status === 'requested' || ride?.status === 'accepted';
+  const { tracking, route: liveRoute, loaded: trackingLoaded } = useDriverTracking(ride?.id, ride?.status);
+  const driverFix = tracking?.driver ?? null;
 
   if (!ride) {
     return (
@@ -127,9 +131,24 @@ export default function TrackingScreen() {
               <RealMap
                 pickup={{ latitude: pickupLat, longitude: pickupLng, title: ride.pickup }}
                 drop={{ latitude: dropLat, longitude: dropLng, title: ride.drop }}
-                height={220}
+                driver={
+                  driverFix
+                    ? {
+                        latitude: driverFix.lat,
+                        longitude: driverFix.lng,
+                        heading: driverFix.heading,
+                        title: ride.driverName ?? 'Your driver',
+                      }
+                    : undefined
+                }
+                route={liveRoute.length > 1 ? liveRoute : undefined}
+                height={driverFix ? 280 : 220}
               />
             </View>
+          ) : null}
+
+          {ride.status === 'accepted' || ride.status === 'arriving' || ride.status === 'ongoing' ? (
+            <LiveEtaCard status={ride.status} tracking={tracking} loaded={trackingLoaded} />
           ) : null}
 
           <Surface style={{ marginBottom: 14 }}>
@@ -345,6 +364,125 @@ export default function TrackingScreen() {
       ) : null}
     </Page>
   );
+}
+
+// Zomato-style live card: big ETA, distance and arrival time, updated every few seconds.
+function LiveEtaCard({
+  status,
+  tracking,
+  loaded,
+}: {
+  status: RideStatus;
+  tracking: DriverTracking | null;
+  loaded: boolean;
+}) {
+  const driver = tracking?.driver ?? null;
+  const meters = tracking?.meters;
+  const minutes = tracking?.minutes;
+  const toDrop = status === 'ongoing';
+
+  if (!driver || meters === undefined || minutes === undefined) {
+    return (
+      <Surface style={{ marginBottom: 14, flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+        <View style={liveIconStyle(colors.paper)}>
+          <MaterialCommunityIcons name="crosshairs-gps" size={22} color={colors.muted} />
+        </View>
+        <View style={{ flex: 1 }}>
+          <AppText weight="bold">{loaded ? 'Live location not available' : 'Connecting to your driver…'}</AppText>
+          <AppText size={12} color={colors.muted} style={{ marginTop: 2 }}>
+            {loaded
+              ? "The driver's GPS is off or their app is closed. You can call them below."
+              : 'Getting the e-rickshaw position.'}
+          </AppText>
+        </View>
+      </Surface>
+    );
+  }
+
+  const arrived = status === 'arriving' || (!toDrop && minutes === 0);
+  const headline = arrived ? 'Arrived' : minutes <= 1 ? '1 min' : `${minutes} min`;
+  const caption = arrived
+    ? toDrop
+      ? 'You have reached your drop'
+      : 'Your driver is at the pickup point'
+    : toDrop
+      ? `to your drop · ${formatDistance(meters)} left`
+      : `away · ${formatDistance(meters)} from you`;
+
+  return (
+    <Surface style={{ marginBottom: 14 }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
+        <View style={liveIconStyle(colors.mint)}>
+          <MaterialCommunityIcons name="rickshaw-electric" size={26} color={colors.green} />
+        </View>
+        <View style={{ flex: 1 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 6, flexWrap: 'wrap' }}>
+            <AppText size={26} weight="extra" color={arrived ? colors.green : colors.ink}>
+              {headline}
+            </AppText>
+            {!arrived ? (
+              <AppText size={13} color={colors.inkSoft} style={{ flexShrink: 1 }}>
+                {caption}
+              </AppText>
+            ) : null}
+          </View>
+          {arrived ? (
+            <AppText size={13} color={colors.inkSoft}>
+              {caption}
+            </AppText>
+          ) : null}
+        </View>
+      </View>
+
+      <View
+        style={{
+          flexDirection: 'row',
+          marginTop: 14,
+          paddingTop: 12,
+          borderTopWidth: 1,
+          borderTopColor: colors.line,
+        }}
+      >
+        <LiveStat label="Distance" value={formatDistance(meters)} />
+        <LiveStat label={toDrop ? 'Reach drop by' : 'Pickup by'} value={arrived ? 'Now' : formatArrival(minutes)} />
+        <View style={{ flex: 1, alignItems: 'flex-end', justifyContent: 'center' }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            <PulseDot color={colors.green} />
+            <AppText size={12} weight="bold" color={colors.green}>
+              LIVE
+            </AppText>
+          </View>
+          <AppText size={11} color={colors.muted} style={{ marginTop: 2 }}>
+            {formatWhen(driver.updatedAt)}
+          </AppText>
+        </View>
+      </View>
+    </Surface>
+  );
+}
+
+function LiveStat({ label, value }: { label: string; value: string }) {
+  return (
+    <View style={{ flex: 1 }}>
+      <AppText size={11} color={colors.muted}>
+        {label}
+      </AppText>
+      <AppText size={15} weight="bold" style={{ marginTop: 2 }}>
+        {value}
+      </AppText>
+    </View>
+  );
+}
+
+function liveIconStyle(backgroundColor: string) {
+  return {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    backgroundColor,
+    alignItems: 'center' as const,
+    justifyContent: 'center' as const,
+  };
 }
 
 function NumberPlate({ value }: { value: string }) {

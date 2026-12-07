@@ -1,13 +1,30 @@
+const fs = require('fs');
+const path = require('path');
+
 // Restricted keys live in .env.local or EAS environment variables, never in git.
 // Android key: "Android apps" restriction + Maps SDK for Android only.
 // iOS key: "iOS apps" restriction (bundle id below) + Maps SDK for iOS only.
 const androidMapsKey = process.env.GOOGLE_MAPS_ANDROID_API_KEY?.trim();
 const iosMapsKey = process.env.GOOGLE_MAPS_IOS_API_KEY?.trim();
 
+// Android push (FCM V1) needs Firebase's google-services.json in the project root. Builds without
+// it still work; ride alerts just do not arrive on Android until it is added.
+const googleServicesFile = fs.existsSync(path.join(__dirname, 'google-services.json'))
+  ? './google-services.json'
+  : undefined;
+
 module.exports = ({ config }) => {
   const plugins = [
     ...(config.plugins ?? []),
     'expo-video',
+    [
+      'expo-notifications',
+      {
+        icon: './assets/android-icon-monochrome.png',
+        color: '#00A84F',
+        defaultChannel: 'rides',
+      },
+    ],
     [
       'expo-location',
       {
@@ -24,6 +41,10 @@ module.exports = ({ config }) => {
 
   return {
     ...config,
+    android: {
+      ...config.android,
+      ...(googleServicesFile ? { googleServicesFile } : null),
+    },
     plugins,
     extra: {
       ...config.extra,
