@@ -42,6 +42,31 @@ async function withTimeout<T>(request: Promise<T>, milliseconds: number): Promis
   }
 }
 
+// After the phone has been idle, a fresh high-accuracy GPS fix can take well over 20 s (cold GPS,
+// indoors). Use the phone's recent cached fix instantly when there is one, then fall back from
+// high to balanced accuracy, and only as a last resort to an older cached fix.
+async function bestPosition(): Promise<Location.LocationObject> {
+  const recent = await Location.getLastKnownPositionAsync({ maxAge: 2 * 60_000, requiredAccuracy: 100 }).catch(
+    () => null,
+  );
+  if (recent) return recent;
+  try {
+    return await withTimeout(Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High }), 15_000);
+  } catch {
+    // Try a network/Wi-Fi based fix below.
+  }
+  try {
+    return await withTimeout(Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }), 15_000);
+  } catch {
+    // Last resort below.
+  }
+  const older = await Location.getLastKnownPositionAsync({ maxAge: 30 * 60_000, requiredAccuracy: 300 }).catch(
+    () => null,
+  );
+  if (older) return older;
+  throw new Error('No GPS fix');
+}
+
 export function useCurrentLocation(auto = false) {
   const [place, setPlace] = useState<Place | null>(null);
   const [loading, setLoading] = useState(false);
@@ -80,9 +105,7 @@ export function useCurrentLocation(auto = false) {
         }
       }
 
-      const position = await withTimeout(Location.getCurrentPositionAsync({
-        accuracy: Location.Accuracy.High,
-      }), 20000);
+      const position = await bestPosition();
       // Google (via our server) gives proper locality/landmark names; the phone's own geocoder
       // often returns only a house number, "Unnamed Road" or a plus code, so it is the fallback.
       let label: { name: string; area: string } | null = null;

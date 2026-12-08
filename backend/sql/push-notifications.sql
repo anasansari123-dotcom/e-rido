@@ -98,7 +98,11 @@ begin
            'priority', 'high',
            'channelId', 'rides',
            'ttl', 600
-         ))
+         ) || case
+           -- Ride requests get Accept / Reject buttons (category registered by the app).
+           when p_data->>'kind' = 'request' then jsonb_build_object('categoryId', 'ride_request')
+           else '{}'::jsonb
+         end)
     into v_messages
     from (
       select token from public.push_tokens

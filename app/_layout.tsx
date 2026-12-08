@@ -45,11 +45,11 @@ function Frame({ children }: { children: React.ReactNode }) {
 }
 
 function RootNavigator({ fontsReady }: { fontsReady: boolean }) {
-  const { ready, user } = useStore();
+  const { ready, user, declineRide } = useStore();
   const pathname = usePathname();
   const [introDone, setIntroDone] = useState(false);
   const booting = !fontsReady || !ready || !introDone;
-  usePushNotifications(user?.id ?? null, user?.role ?? null, !booting);
+  usePushNotifications(user?.id ?? null, user?.role ?? null, !booting, declineRide);
 
   return (
     <View style={{ flex: 1 }}>

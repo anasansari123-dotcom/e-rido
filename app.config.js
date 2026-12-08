@@ -30,6 +30,11 @@ module.exports = ({ config }) => {
       {
         locationWhenInUsePermission:
           'Allow MTUK Nagar Ride to use your location for pickup, maps, and live ride coordination.',
+        // Drivers on a trip keep sharing their position while navigating in Google Maps. This uses
+        // a location foreground service (with a notification), so "While using the app" permission
+        // is enough: no ACCESS_BACKGROUND_LOCATION / "Allow all the time".
+        isAndroidForegroundServiceEnabled: true,
+        isIosBackgroundLocationEnabled: true,
       },
     ],
   ];

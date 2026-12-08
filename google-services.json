@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "85351339616",
+    "project_id": "m-tuk-nagar-ride",
+    "storage_bucket": "m-tuk-nagar-ride.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:85351339616:android:8a127537d9db603bd05505",
+        "android_client_info": {
+          "package_name": "com.mohdanas786.eride"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAJ2vvEObyqiywhTA1Jl_eYoFZNck3GW9s"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

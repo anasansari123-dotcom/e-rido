@@ -1,7 +1,8 @@
 import Constants from 'expo-constants';
 import * as Notifications from 'expo-notifications';
 import { type Href, useRouter } from 'expo-router';
-import { useEffect } from 'react';
+import * as TaskManager from 'expo-task-manager';
+import { useEffect, useRef } from 'react';
 import { Platform } from 'react-native';
 
 import { supabase } from '../utils/supabase';
@@ -11,12 +12,35 @@ import type { Role } from './types';
 // Expo Push Service, so they arrive even when the app is closed. This module only:
 //   - asks for permission and creates the Android "rides" channel,
 //   - registers this phone's Expo push token for the signed-in account,
-//   - opens the right screen when a notification is tapped.
+//   - opens the right screen when a notification is tapped,
+//   - adds Accept / Reject buttons to "New ride request" alerts (category below).
 
 const CHANNEL_ID = 'rides';
+// Must match the categoryId the database sends with ride requests.
+const REQUEST_CATEGORY = 'ride_request';
+const ACCEPT_ACTION = 'accept';
+const REJECT_ACTION = 'reject';
+const ACTION_TASK = 'mtuk-notification-action';
 const pushSupported = Platform.OS === 'android' || Platform.OS === 'ios';
 
 let registeredToken: string | null = null;
+
+function isResponse(payload: unknown): payload is Notifications.NotificationResponse {
+  return Boolean(payload && typeof payload === 'object' && 'actionIdentifier' in payload);
+}
+
+// Android does not remove a notification when one of its buttons is pressed.
+function dismiss(response: Notifications.NotificationResponse) {
+  return Notifications.dismissNotificationAsync(response.notification.request.identifier).catch(() => {});
+}
+
+if (pushSupported) {
+  // "Reject" does not open the app: when the app is in the background or closed, Android
+  // delivers that button press to this task instead of the in-app listener.
+  TaskManager.defineTask<unknown>(ACTION_TASK, async ({ data }) => {
+    if (isResponse(data) && data.actionIdentifier === REJECT_ACTION) await dismiss(data);
+  });
+}
 
 if (pushSupported) {
   // While the app is open, still show the banner (the screen also updates by itself).
@@ -54,8 +78,20 @@ async function saveToken(token: string) {
   if (!error) registeredToken = token;
 }
 
+async function ensureRequestActions() {
+  await Notifications.setNotificationCategoryAsync(REQUEST_CATEGORY, [
+    { identifier: ACCEPT_ACTION, buttonTitle: 'Accept', options: { opensAppToForeground: true } },
+    { identifier: REJECT_ACTION, buttonTitle: 'Reject', options: { opensAppToForeground: false, isDestructive: true } },
+  ]);
+  if (!(await TaskManager.isTaskRegisteredAsync(ACTION_TASK))) {
+    await Notifications.registerTaskAsync(ACTION_TASK);
+  }
+}
+
 async function registerThisDevice() {
   await ensureChannel();
+  // Before any ride request arrives, so its buttons show even when the app is closed.
+  await ensureRequestActions().catch(() => {});
   let permission = await Notifications.getPermissionsAsync();
   if (!permission.granted && permission.canAskAgain) {
     permission = await Notifications.requestPermissionsAsync();
@@ -93,8 +129,18 @@ function screenFor(data: PushData): Href | null {
 }
 
 // Mount once inside the signed-in app. `userId` changes re-register for the new account.
-export function usePushNotifications(userId: string | null, role: Role | null, ready: boolean) {
+// `onReject` hides a request the driver rejected from the notification.
+export function usePushNotifications(
+  userId: string | null,
+  role: Role | null,
+  ready: boolean,
+  onReject?: (rideId: string) => void,
+) {
   const router = useRouter();
+  const rejectRef = useRef(onReject);
+  useEffect(() => {
+    rejectRef.current = onReject;
+  }, [onReject]);
 
   useEffect(() => {
     if (!pushSupported || !userId) return;
@@ -111,10 +157,22 @@ export function usePushNotifications(userId: string | null, role: Role | null, r
   useEffect(() => {
     if (!pushSupported || !ready || !userId || !role) return;
     const open = (response: Notifications.NotificationResponse | null) => {
-      if (!response || response.actionIdentifier !== Notifications.DEFAULT_ACTION_IDENTIFIER) return;
+      if (!response) return;
       const data = (response.notification.request.content.data ?? {}) as PushData;
+      const action = response.actionIdentifier;
+      if (action === ACCEPT_ACTION || action === REJECT_ACTION) void dismiss(response);
       // Ignore a tap meant for the other role (e.g. the phone switched accounts).
       if (data.for !== role) return;
+      if (action === REJECT_ACTION) {
+        if (data.rideId) rejectRef.current?.(data.rideId);
+        return;
+      }
+      if (action === ACCEPT_ACTION) {
+        // The requests screen accepts it, and says "no longer available" if another driver was faster.
+        if (data.rideId) router.push({ pathname: '/driver/requests', params: { accept: data.rideId } });
+        return;
+      }
+      if (action !== Notifications.DEFAULT_ACTION_IDENTIFIER) return;
       const target = screenFor(data);
       if (target) router.push(target);
     };

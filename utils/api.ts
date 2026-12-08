@@ -28,6 +28,21 @@ const REQUEST_TIMEOUT_MS = 60_000;
 export const NO_INTERNET_MESSAGE = 'No internet connection. Check your mobile data or Wi-Fi and try again.';
 export const SLOW_SERVER_MESSAGE = 'The server is taking too long to respond. Check your internet and try again.';
 
+const RESUME_RETRY_MS = 1_500;
+
+function wait(milliseconds: number) {
+  return new Promise<void>((resolve) => setTimeout(resolve, milliseconds));
+}
+
+async function accessToken() {
+  try {
+    const { data, error } = await supabase.auth.getSession();
+    return error ? null : (data.session?.access_token ?? null);
+  } catch {
+    return null;
+  }
+}
+
 export function getApiBaseUrl() {
   return apiUrl;
 }
@@ -41,25 +56,41 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
   if (options.body !== undefined) headers['Content-Type'] = 'application/json';
 
   if (options.auth) {
-    const { data, error } = await supabase.auth.getSession();
-    const token = data.session?.access_token;
-    if (error || !token) {
+    let token = await accessToken();
+    if (!token) {
+      // Just back from the background: the expired token's refresh can fail while the phone's
+      // network is still waking up. Give it one more chance before asking to sign in.
+      await wait(RESUME_RETRY_MS);
+      token = await accessToken();
+    }
+    if (!token) {
       return { ok: false, status: 401, error: 'Sign in required.' };
     }
     headers.Authorization = `Bearer ${token}`;
   }
 
   const route = path.startsWith('/') ? path : `/${path}`;
+  const method = options.method ?? 'GET';
   let response: Response;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
-  try {
-    response = await fetch(`${apiUrl}${route}`, {
-      method: options.method ?? 'GET',
+  const send = () =>
+    fetch(`${apiUrl}${route}`, {
+      method,
       headers,
       body: options.body === undefined ? undefined : JSON.stringify(options.body),
       signal: controller.signal,
     });
+  try {
+    try {
+      response = await send();
+    } catch (error) {
+      // Reads are safe to repeat: retry once if the network was not ready yet (common right after
+      // the app comes back). Writes are never repeated, so a booking cannot be made twice.
+      if (method !== 'GET' || controller.signal.aborted) throw error;
+      await wait(RESUME_RETRY_MS);
+      response = await send();
+    }
   } catch (error) {
     clearTimeout(timer);
     const timedOut = error instanceof Error && error.name === 'AbortError';

@@ -1,9 +1,9 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useRouter } from 'expo-router';
-import { useState } from 'react';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useEffect, useRef, useState } from 'react';
 import { View } from 'react-native';
 
-import { formatWhen, inr, kmBetween } from '../../../src/data';
+import { firstParam, formatWhen, inr, kmBetween } from '../../../src/data';
 import { useStore } from '../../../src/store';
 import { colors } from '../../../src/theme';
 import type { Ride } from '../../../src/types';
@@ -30,6 +30,19 @@ export default function RequestsScreen() {
     }
     router.push({ pathname: '/driver/trip', params: { id } });
   }
+
+  // "Accept" pressed on a ride-request notification opens this screen with ?accept=<ride id>.
+  const params = useLocalSearchParams<{ accept?: string }>();
+  const fromNotification = firstParam(params.accept);
+  const onAcceptRef = useRef(onAccept);
+  useEffect(() => {
+    onAcceptRef.current = onAccept;
+  });
+  useEffect(() => {
+    if (!fromNotification) return;
+    router.setParams({ accept: undefined });
+    void onAcceptRef.current(fromNotification);
+  }, [fromNotification, router]);
 
   function awayFromPickup(ride: Ride) {
     if (!here || ride.pickupLat === undefined || ride.pickupLng === undefined) return null;

@@ -8,8 +8,10 @@ export default function DriverLayout() {
   const { user, ready, online, activeDriverRide } = useStore();
   // Live traffic map + passenger tracking: approved drivers, while online or on an active trip
   // (the passenger watches the e-rickshaw approach even if the driver switched "offline").
+  // During a trip it keeps sending in the background, e.g. while the driver uses Google Maps.
   useShareDriverLocation(
     Boolean(ready && user?.role === 'driver' && user.verified && (online || activeDriverRide)),
+    Boolean(activeDriverRide),
   );
   if (!ready) return null;
   if (!user) return <Redirect href="/welcome" />;
