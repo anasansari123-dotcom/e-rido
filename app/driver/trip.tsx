@@ -1,8 +1,18 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useState } from 'react';
-import { View } from 'react-native';
+import { Pressable, ScrollView, View } from 'react-native';
 
-import { driverActionLabel, driverHeadline, firstParam, formatPhone, inr } from '../../src/data';
+import {
+  driverActionLabel,
+  driverHeadline,
+  firstName,
+  firstParam,
+  formatPhone,
+  inr,
+  isSharingRide,
+  statusMeta,
+  VEHICLE_SEATS,
+} from '../../src/data';
 import { RealMap } from '../../src/real-map';
 import { useStore } from '../../src/store';
 import { colors } from '../../src/theme';
@@ -17,6 +27,7 @@ import {
   IconAction,
   openDirections,
   Page,
+  RideTypeBadge,
   RouteSummary,
   ScreenHeader,
   Surface,
@@ -26,7 +37,8 @@ import { useCurrentLocation } from '../../src/use-current-location';
 export default function TripScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{ id?: string }>();
-  const { user, rideById, activeDriverRide, advanceRide, refreshRides } = useStore();
+  const { user, rideById, activeDriverRide, activeDriverRides, capacity, incoming, online, advanceRide, refreshRides } =
+    useStore();
   const id = firstParam(params.id);
   const found = id ? rideById(id) : activeDriverRide;
   const ride =
@@ -35,8 +47,16 @@ export default function TripScreen() {
       : null;
   const [pending, setPending] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const [otp, setOtp] = useState('');
+  const [otpByRide, setOtpByRide] = useState<Record<string, string>>({});
+  const otp = ride ? (otpByRide[ride.id] ?? '') : '';
+  const setOtp = (value: string) => {
+    if (ride) setOtpByRide((current) => ({ ...current, [ride.id]: value }));
+  };
   const [message, setMessage] = useState('');
+  // Other passengers on the same sharing trip, to switch between them.
+  const others = ride ? activeDriverRides.filter((item) => item.id !== ride.id) : [];
+  const nextRide = others[0] ?? null;
+  const canAddMore = Boolean(ride && isSharingRide(ride) && !capacity.locked && capacity.seatsFree > 0);
   const { place: currentLocation, error: locationError } = useCurrentLocation(true);
   const action = ride ? driverActionLabel(ride.status) : null;
   const passengerPhone = ride?.passengerPhone;
@@ -90,14 +110,89 @@ export default function TripScreen() {
               if (!result.ok) setMessage(result.error);
             }}
           />
-        ) : ride.status === 'completed' ? (
-          <Button label="Back to dashboard" onPress={() => router.replace('/driver')} />
+        ) : ride.status === 'completed' || ride.status === 'cancelled' ? (
+          nextRide ? (
+            <Button
+              label={`Next passenger · ${firstName(nextRide.passengerName)}`}
+              onPress={() => router.replace({ pathname: '/driver/trip', params: { id: nextRide.id } })}
+            />
+          ) : (
+            <Button label="Back to dashboard" onPress={() => router.replace('/driver')} />
+          )
         ) : undefined
       }
     >
       <ScreenHeader title={ride.passengerName} subtitle={driverHeadline(ride.status)} fallback="/driver" />
       {message ? <Banner message={message} /> : null}
       {locationError ? <Banner message={locationError} /> : null}
+      {others.length > 0 ? (
+        <View style={{ marginBottom: 14 }}>
+          <AppText size={12} weight="bold" color={colors.muted} style={{ marginBottom: 8, letterSpacing: 0.6 }}>
+            PASSENGERS ON THIS TRIP · {capacity.seatsUsed}/{VEHICLE_SEATS} SEATS
+          </AppText>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+            {[ride, ...others].map((item) => {
+              const selected = item.id === ride.id;
+              return (
+                <Pressable
+                  key={item.id}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected }}
+                  onPress={() => {
+                    if (!selected) router.setParams({ id: item.id });
+                  }}
+                  style={{
+                    borderRadius: 14,
+                    borderWidth: 1.5,
+                    borderColor: selected ? colors.green : colors.line,
+                    backgroundColor: selected ? colors.mint : colors.white,
+                    paddingHorizontal: 12,
+                    paddingVertical: 8,
+                  }}
+                >
+                  <AppText size={13} weight="bold">
+                    {firstName(item.passengerName)}
+                    {isSharingRide(item) ? ` · ${item.seats ?? 1} seat${(item.seats ?? 1) === 1 ? '' : 's'}` : ''}
+                  </AppText>
+                  <AppText size={11} color={statusMeta[item.status].fg}>
+                    {statusMeta[item.status].label}
+                  </AppText>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        </View>
+      ) : null}
+      {canAddMore && ride.status !== 'completed' && ride.status !== 'cancelled' ? (
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => router.push('/driver/requests')}
+          style={({ pressed }) => ({
+            marginBottom: 14,
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 10,
+            borderRadius: 14,
+            borderWidth: 1,
+            borderColor: colors.line,
+            backgroundColor: colors.white,
+            padding: 12,
+            opacity: pressed ? 0.85 : 1,
+          })}
+        >
+          <AppText size={13} weight="bold" color={colors.green} style={{ flex: 1 }}>
+            {capacity.seatsFree} seat{capacity.seatsFree === 1 ? '' : 's'} free ·{' '}
+            {online
+              ? incoming.length > 0
+                ? `${incoming.length} sharing request${incoming.length === 1 ? '' : 's'} nearby`
+                : 'Find more passengers'
+              : 'Go online to pick up more passengers'}
+          </AppText>
+          <AppText size={13} weight="bold" color={colors.green}>
+            View
+          </AppText>
+        </Pressable>
+      ) : null}
       <Surface style={{ marginBottom: 14, flexDirection: 'row', alignItems: 'center', gap: 12 }}>
         <Avatar name={ride.passengerName} size={48} />
         <View style={{ flex: 1 }}>
@@ -110,6 +205,7 @@ export default function TripScreen() {
           <AppText size={13} color={colors.muted}>
             {passengerPhone ? formatPhone(passengerPhone) : 'Phone not provided'}
           </AppText>
+          <RideTypeBadge ride={ride} style={{ marginTop: 4 }} />
         </View>
         {passengerPhone && ride.status !== 'completed' ? (
           <IconAction icon="call" label="Call" tone="light" onPress={() => callPhone(passengerPhone)} />

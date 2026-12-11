@@ -452,6 +452,30 @@ function fareFor(distanceKm: number) {
   return fareSlabs.midFare + Math.ceil(distanceKm - fareSlabs.midKm - 1e-9) * fareSlabs.extraPerKm;
 }
 
+// Private and Sharing rides. Keep in sync with src/data.ts and backend/sql/ride-sharing.sql.
+//   sharing -> fareFor(distance) per seat; 1 or 2 seats per booking; up to 4 seats per e-rickshaw.
+//   private -> the whole e-rickshaw: fareFor(distance) x 4; the driver takes nobody else.
+type RideType = 'private' | 'sharing';
+const VEHICLE_SEATS = 4;
+const MAX_SHARING_SEATS = 2;
+const PRIVATE_FARE_MULTIPLIER = 4;
+
+function readRideType(value: unknown): RideType {
+  // Old app builds send no type: they show the per-seat fare, so book them as 1-seat sharing.
+  return value === 'private' ? 'private' : 'sharing';
+}
+
+function readSeats(value: unknown, rideType: RideType) {
+  if (rideType === 'private') return 1;
+  const seats = Math.floor(Number(value));
+  return Number.isFinite(seats) ? Math.min(MAX_SHARING_SEATS, Math.max(1, seats)) : 1;
+}
+
+function priceFor(distanceKm: number, rideType: RideType, seats: number) {
+  const perSeat = fareFor(distanceKm);
+  return rideType === 'private' ? perSeat * PRIVATE_FARE_MULTIPLIER : perSeat * seats;
+}
+
 function straightLineQuote(from: LatLng, to: LatLng): Quote {
   const toRad = (value: number) => (value * Math.PI) / 180;
   const dLat = toRad(to.latitude - from.latitude);
@@ -550,7 +574,15 @@ app.post('/maps/quote', requireUser, async (req: AuthedRequest, res) => {
     res.status(400).json({ error: 'Pickup and drop are required.' });
     return;
   }
-  res.json({ quote: await quoteBetween(from, to) });
+  const quote = await quoteBetween(from, to);
+  // `fare` stays the 1-seat sharing price for old app builds; new builds read `fares`.
+  res.json({
+    quote: {
+      ...quote,
+      fares: { sharing: priceFor(quote.distanceKm, 'sharing', 1), private: priceFor(quote.distanceKm, 'private', 1) },
+      seats: { vehicle: VEHICLE_SEATS, maxSharing: MAX_SHARING_SEATS },
+    },
+  });
 });
 
 app.get('/passengers/me', requireUser, async (req: AuthedRequest, res) => {
@@ -711,6 +743,8 @@ app.post('/rides', requireUser, async (req: AuthedRequest, res) => {
     { latitude: pickup.lat, longitude: pickup.lng },
     { latitude: drop.lat, longitude: drop.lng },
   );
+  const rideType = readRideType(req.body?.rideType);
+  const seats = readSeats(req.body?.seats, rideType);
   const meta = user.user_metadata ?? {};
   const name = cleanText(meta.name) || 'Passenger';
   const phone = cleanText(meta.phone);
@@ -726,14 +760,19 @@ app.post('/rides', requireUser, async (req: AuthedRequest, res) => {
     drop_area: drop.area,
     drop_lat: drop.lat,
     drop_lng: drop.lng,
-    fare: quote.fare,
+    fare: priceFor(quote.distanceKm, rideType, seats),
     distance_km: quote.distanceKm,
     minutes: quote.minutes,
+    ride_type: rideType,
+    seats,
     status: 'requested',
     otp: String(Math.floor(1000 + Math.random() * 9000)),
   };
   const { data, error } = await userClient(token).from('rides').insert(row).select(rideColumns).single();
   if (error || !data) {
+    if (error && isMissingColumn(error.code)) {
+      console.error('rides.ride_type / rides.seats are missing. Run backend/sql/ride-sharing.sql in the Supabase SQL editor.');
+    }
     res.status(503).json({ error: tableSaveError('rides', error?.message ?? '', error?.code) });
     return;
   }
@@ -745,6 +784,37 @@ app.post('/rides', requireUser, async (req: AuthedRequest, res) => {
 // showing as the active ride on both the passenger and the service provider screens.
 const RIDE_EXPIRY_MS = 24 * 60 * 60 * 1000;
 const OPEN_RIDE_STATUSES = ['requested', 'accepted', 'arriving', 'ongoing'];
+const DRIVER_OPEN_STATUSES = ['accepted', 'arriving', 'ongoing'];
+
+type SeatUse = { rideType: RideType; seats: number };
+
+// Why a driver with these open trips cannot take this ride, or null if they can.
+function capacityProblem(ride: SeatUse, open: SeatUse[]) {
+  if (open.length === 0) return null;
+  if (open.some((trip) => trip.rideType === 'private')) {
+    return 'You are on a private ride. Finish it before accepting another.';
+  }
+  if (ride.rideType === 'private') return 'A private ride needs an empty e-rickshaw. Finish your current trips first.';
+  const used = open.reduce((sum, trip) => sum + trip.seats, 0);
+  if (used + ride.seats > VEHICLE_SEATS) {
+    const free = Math.max(0, VEHICLE_SEATS - used);
+    return free === 0
+      ? 'Your e-rickshaw is full. Drop a passenger before accepting more.'
+      : `Only ${free} seat${free === 1 ? '' : 's'} free. This booking needs ${ride.seats}.`;
+  }
+  return null;
+}
+
+// Messages raised by the rides_driver_capacity trigger (backend/sql/ride-sharing.sql).
+function capacityError(message: string) {
+  if (message.includes('DRIVER_BUSY')) return 'Finish your current trip before accepting this ride.';
+  if (message.includes('SHARING_FULL')) return 'Not enough free seats in your e-rickshaw for this booking.';
+  return null;
+}
+
+function isMissingColumn(code?: string) {
+  return code === '42703' || code === 'PGRST204';
+}
 const EXPIRED_RIDE_REASON = 'Closed automatically: the ride was not completed within 24 hours.';
 
 function rideExpiryCutoff() {
@@ -993,8 +1063,35 @@ app.post('/rides/:id/accept', requireUser, async (req: AuthedRequest, res) => {
     res.status(400).json({ error: 'Add your vehicle number before accepting rides.' });
     return;
   }
+  // Friendly check first; the rides_driver_capacity trigger enforces the same rules atomically.
+  const client = userClient(token);
+  const [{ data: target }, { data: openTrips, error: openError }] = await Promise.all([
+    client.from('rides').select('id, ride_type, seats').eq('id', id).maybeSingle(),
+    client
+      .from('rides')
+      .select('id, ride_type, seats')
+      .eq('driver_id', user.id)
+      .in('status', DRIVER_OPEN_STATUSES)
+      .gte('created_at', rideExpiryCutoff()),
+  ]);
+  if (openError) {
+    res.status(503).json({ error: tableSaveError('rides', openError.message, openError.code) });
+    return;
+  }
+  if (target) {
+    const busy = capacityProblem(
+      { rideType: readRideType(target.ride_type), seats: Number(target.seats) || 1 },
+      (openTrips ?? [])
+        .filter((trip) => trip.id !== id)
+        .map((trip) => ({ rideType: readRideType(trip.ride_type), seats: Number(trip.seats) || 1 })),
+    );
+    if (busy) {
+      res.status(409).json({ error: busy });
+      return;
+    }
+  }
   const now = new Date().toISOString();
-  const { data, error } = await userClient(token)
+  const { data, error } = await client
     .from('rides')
     .update({
       driver_id: user.id,
@@ -1013,6 +1110,11 @@ app.post('/rides/:id/accept', requireUser, async (req: AuthedRequest, res) => {
     .select(rideColumns)
     .maybeSingle();
   if (error) {
+    const capacity = capacityError(error.message);
+    if (capacity) {
+      res.status(409).json({ error: capacity });
+      return;
+    }
     res.status(503).json({ error: tableSaveError('rides', error.message, error.code) });
     return;
   }
@@ -1132,7 +1234,7 @@ app.post('/rides/:id/cancel', requireUser, async (req: AuthedRequest, res) => {
 });
 
 const rideColumns =
-  'id, passenger_id, passenger_name, passenger_phone, driver_id, driver_name, driver_phone, vehicle_number, vehicle_model, pickup, pickup_area, pickup_lat, pickup_lng, dropoff, drop_area, drop_lat, drop_lng, fare, distance_km, minutes, status, otp, created_at, accepted_at, arrived_at, started_at, completed_at, cancelled_at, updated_at';
+  'id, passenger_id, passenger_name, passenger_phone, driver_id, driver_name, driver_phone, vehicle_number, vehicle_model, pickup, pickup_area, pickup_lat, pickup_lng, dropoff, drop_area, drop_lat, drop_lng, fare, distance_km, minutes, ride_type, seats, status, otp, created_at, accepted_at, arrived_at, started_at, completed_at, cancelled_at, updated_at';
 
 function readNumber(value: unknown) {
   const number = typeof value === 'number' ? value : Number(value);
@@ -1171,6 +1273,8 @@ function toRide(row: Record<string, unknown>, includeOtp = true) {
     fare: row.fare,
     distanceKm: Number(row.distance_km),
     minutes: row.minutes,
+    rideType: readRideType(row.ride_type),
+    seats: Number(row.seats) || 1,
     status: row.status,
     otp: includeOtp ? row.otp : '',
     createdAt: row.created_at,

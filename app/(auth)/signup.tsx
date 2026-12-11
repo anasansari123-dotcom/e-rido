@@ -2,6 +2,7 @@ import { Redirect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useState } from 'react';
 import { Pressable, View } from 'react-native';
 
+import { variantRole } from '../../src/app-variant';
 import { firstParam, normalizePhone } from '../../src/data';
 import { useStore } from '../../src/store';
 import { colors } from '../../src/theme';
@@ -45,7 +46,9 @@ export default function SignupScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{ role?: string }>();
   const roleParam = firstParam(params.role);
-  const role: Role | null = roleParam === 'driver' || roleParam === 'passenger' ? roleParam : null;
+  // A passenger-only or captain-only build always signs up its own role.
+  const role: Role | null =
+    variantRole ?? (roleParam === 'driver' || roleParam === 'passenger' ? roleParam : null);
   const { signup, sendEmailOtp, verifyEmailOtp } = useStore();
   const [step, setStep] = useState<Step>('email');
   const [name, setName] = useState('');
@@ -137,7 +140,7 @@ export default function SignupScreen() {
 
   return (
     <Page bottomInset>
-      <ScreenHeader title={titles.title} subtitle={titles.subtitle} fallback="/role" />
+      <ScreenHeader title={titles.title} subtitle={titles.subtitle} fallback={variantRole ? '/welcome' : '/role'} />
       <AppText size={12} weight="bold" color={colors.green} style={{ letterSpacing: 0.8, marginBottom: 14 }}>
         {role === 'driver' ? 'SERVICE PROVIDER' : 'PASSENGER'}
       </AppText>

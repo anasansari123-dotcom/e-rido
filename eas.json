@@ -19,9 +19,35 @@
     "production": {
       "autoIncrement": true,
       "environment": "production"
+    },
+    "passenger-development": {
+      "extends": "development",
+      "env": { "APP_VARIANT": "passenger" }
+    },
+    "passenger-preview": {
+      "extends": "preview",
+      "env": { "APP_VARIANT": "passenger" }
+    },
+    "passenger-production": {
+      "extends": "production",
+      "env": { "APP_VARIANT": "passenger" }
+    },
+    "captain-development": {
+      "extends": "development",
+      "env": { "APP_VARIANT": "driver" }
+    },
+    "captain-preview": {
+      "extends": "preview",
+      "env": { "APP_VARIANT": "driver" }
+    },
+    "captain-production": {
+      "extends": "production",
+      "env": { "APP_VARIANT": "driver" }
     }
   },
   "submit": {
-    "production": {}
+    "production": {},
+    "passenger-production": {},
+    "captain-production": {}
   }
 }

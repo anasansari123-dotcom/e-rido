@@ -22,6 +22,10 @@ export type RideStatus =
   | 'completed'
   | 'cancelled';
 
+// private: the whole e-rickshaw for one booking. sharing: 1–2 seats; the driver may pick up
+// other sharing passengers on the way (up to 4 seats in all).
+export type RideType = 'private' | 'sharing';
+
 export type Ride = {
   id: string;
   passengerId?: string;
@@ -43,6 +47,9 @@ export type Ride = {
   fare: number;
   distanceKm: number;
   minutes: number;
+  // Missing on rides cached by builds from before Private/Sharing.
+  rideType?: RideType;
+  seats?: number;
   status: RideStatus;
   otp: string;
   createdAt: string;

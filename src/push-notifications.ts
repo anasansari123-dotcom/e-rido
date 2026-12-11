@@ -6,6 +6,7 @@ import { useEffect, useRef } from 'react';
 import { Platform } from 'react-native';
 
 import { supabase } from '../utils/supabase';
+import { roleAllowed } from './app-variant';
 import type { Role } from './types';
 
 // Ride alerts are sent by the database (see backend/sql/push-notifications.sql) through the
@@ -44,15 +45,29 @@ if (pushSupported) {
 
 if (pushSupported) {
   // While the app is open, still show the banner (the screen also updates by itself).
+  // A new ride request is shown by the full in-app request popup instead, so only its alarm
+  // sound plays (no duplicate banner).
   Notifications.setNotificationHandler({
-    handleNotification: async () => ({
-      shouldShowBanner: true,
-      shouldShowList: true,
-      shouldPlaySound: true,
-      shouldSetBadge: false,
-    }),
+    handleNotification: async (notification) => {
+      const kind = (notification.request.content.data as { kind?: string } | undefined)?.kind;
+      const request = kind === 'request';
+      return {
+        shouldShowBanner: !request,
+        shouldShowList: true,
+        shouldPlaySound: true,
+        shouldSetBadge: false,
+      };
+    },
   });
 }
+
+// Ride requests ring like an alarm: own channel, own tone, long vibration, alarm volume.
+// Android channel settings cannot change after creation, so this is a new channel id rather than
+// a change to "rides". The server uses it only for phones that registered with rideAlarm (this
+// version of the app), so older installs keep getting requests on "rides".
+export const RIDE_REQUEST_CHANNEL_ID = 'ride_requests';
+const RIDE_REQUEST_SOUND = 'ride_request.wav';
+export const RIDE_REQUEST_VIBRATION = [0, 900, 400, 900, 400, 900, 400, 900, 400, 900];
 
 async function ensureChannel() {
   if (Platform.OS !== 'android') return;
@@ -66,6 +81,24 @@ async function ensureChannel() {
     lightColor: '#00A84F',
     lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
   });
+  if (roleAllowed('driver')) {
+    await Notifications.setNotificationChannelAsync(RIDE_REQUEST_CHANNEL_ID, {
+      name: 'New ride requests',
+      description: 'Rings like an alarm when a passenger near you books a ride.',
+      importance: Notifications.AndroidImportance.MAX,
+      sound: RIDE_REQUEST_SOUND,
+      audioAttributes: {
+        usage: Notifications.AndroidAudioUsage.ALARM,
+        contentType: Notifications.AndroidAudioContentType.SONIFICATION,
+        flags: { enforceAudibility: true, requestHardwareAudioVideoSynchronization: false },
+      },
+      enableVibrate: true,
+      vibrationPattern: RIDE_REQUEST_VIBRATION,
+      bypassDnd: true,
+      lightColor: '#FFAA00',
+      lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+    });
+  }
 }
 
 function projectId(): string | undefined {
@@ -74,8 +107,23 @@ function projectId(): string | undefined {
 }
 
 async function saveToken(token: string) {
-  const { error } = await supabase.rpc('register_push_token', { p_token: token, p_platform: Platform.OS });
-  if (!error) registeredToken = token;
+  // v2 also tells the server this phone has the alarm channel (backend/sql/push-ride-alarm.sql).
+  // Until that SQL is run, fall back to the original function so alerts keep working.
+  const rideAlarm = Platform.OS === 'android' && roleAllowed('driver');
+  let { error } = await supabase.rpc('register_push_token_v2', {
+    p_token: token,
+    p_platform: Platform.OS,
+    p_ride_alarm: rideAlarm,
+  });
+  if (error) {
+    ({ error } = await supabase.rpc('register_push_token', { p_token: token, p_platform: Platform.OS }));
+  }
+  if (error) {
+    // Usually: backend/sql/push-notifications.sql was not run in Supabase.
+    console.warn('[push] token not saved on the server:', error.message);
+    return;
+  }
+  registeredToken = token;
 }
 
 async function ensureRequestActions() {
@@ -96,9 +144,15 @@ async function registerThisDevice() {
   if (!permission.granted && permission.canAskAgain) {
     permission = await Notifications.requestPermissionsAsync();
   }
-  if (!permission.granted) return;
+  if (!permission.granted) {
+    console.warn('[push] notification permission not granted on this phone');
+    return;
+  }
   const id = projectId();
-  if (!id) return;
+  if (!id) {
+    console.warn('[push] no EAS projectId in app config');
+    return;
+  }
   const { data: token } = await Notifications.getExpoPushTokenAsync({ projectId: id });
   if (token) await saveToken(token);
 }
@@ -144,8 +198,10 @@ export function usePushNotifications(
 
   useEffect(() => {
     if (!pushSupported || !userId) return;
-    registerThisDevice().catch(() => {
-      // Emulator without Google Play, no FCM config in this build, or offline: try next launch.
+    registerThisDevice().catch((error: unknown) => {
+      // Emulator without Google Play, Expo Go on Android, no FCM config in this build, or offline:
+      // try next launch. Logged so the reason shows in the Metro terminal.
+      console.warn('[push] could not register this device:', error instanceof Error ? error.message : error);
     });
     // Token rotated by the OS: send the new one to the server.
     const subscription = Notifications.addPushTokenListener(() => {

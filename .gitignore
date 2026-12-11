@@ -31,6 +31,11 @@ yarn-error.*
 .DS_Store
 *.pem
 
+# Secrets: Firebase service account key (lives on expo.dev, not in code) and EAS local credentials
+*firebase-adminsdk*.json
+*service-account*.json
+credentials.json
+
 # local env files
 .env
 .env*.local

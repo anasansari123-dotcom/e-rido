@@ -3,16 +3,16 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
 import { View } from 'react-native';
 
-import { firstParam, formatWhen, inr, kmBetween } from '../../../src/data';
+import { firstParam, formatWhen, inr, kmBetween, rideTypeLabel, VEHICLE_SEATS } from '../../../src/data';
 import { useStore } from '../../../src/store';
 import { colors } from '../../../src/theme';
 import type { Ride } from '../../../src/types';
-import { AppText, Avatar, Banner, Button, EmptyState, Page, PulseDot, Surface } from '../../../src/ui';
+import { AppText, Avatar, Banner, Button, EmptyState, Page, PulseDot, RideTypeBadge, Surface } from '../../../src/ui';
 import { useCurrentLocation } from '../../../src/use-current-location';
 
 export default function RequestsScreen() {
   const router = useRouter();
-  const { incoming, online, setOnline, activeDriverRide, acceptRide, declineRide, refreshRides } = useStore();
+  const { incoming, online, setOnline, activeDriverRides, capacity, acceptRide, declineRide, refreshRides } = useStore();
   const [message, setMessage] = useState('');
   const [refreshing, setRefreshing] = useState(false);
   const [accepting, setAccepting] = useState<string | null>(null);
@@ -22,10 +22,10 @@ export default function RequestsScreen() {
     if (accepting) return;
     setAccepting(id);
     setMessage('');
-    const ok = await acceptRide(id);
+    const result = await acceptRide(id);
     setAccepting(null);
-    if (!ok) {
-      setMessage(online ? 'That request is no longer available.' : 'Go online to accept rides.');
+    if (!result.ok) {
+      setMessage(result.error);
       return;
     }
     router.push({ pathname: '/driver/trip', params: { id } });
@@ -71,6 +71,18 @@ export default function RequestsScreen() {
         </AppText>
       </View>
       {message ? <Banner message={message} /> : null}
+      {online && capacity.trips > 0 ? (
+        <Banner
+          tone="info"
+          message={
+            capacity.locked
+              ? 'You are on a private ride. New requests will show after you finish it.'
+              : capacity.seatsFree > 0
+                ? `Sharing trip: ${capacity.seatsUsed} of ${VEHICLE_SEATS} seats filled. Showing sharing requests that fit your ${capacity.seatsFree} free seat${capacity.seatsFree === 1 ? '' : 's'}.`
+                : 'Your e-rickshaw is full. Drop a passenger to get more sharing requests.'
+          }
+        />
+      ) : null}
       {!online ? (
         <EmptyState
           title="You are offline"
@@ -78,10 +90,16 @@ export default function RequestsScreen() {
           action={<Button label="Go online" onPress={() => setOnline(true)} />}
         />
       ) : incoming.length === 0 ? (
-        <EmptyState title="No requests right now" body="Stay online. New trips will appear here automatically." />
+        <EmptyState
+          title="No requests right now"
+          body={
+            activeDriverRides.length > 0
+              ? 'Requests you can take with your current trip will appear here.'
+              : 'Stay online. New trips will appear here automatically.'
+          }
+        />
       ) : (
         <View style={{ gap: 12 }}>
-          {activeDriverRide ? <Banner tone="info" message="Finish the current trip before accepting another." /> : null}
           {incoming.map((ride) => {
             const away = awayFromPickup(ride);
             return (
@@ -95,6 +113,7 @@ export default function RequestsScreen() {
                     <AppText size={12} color={colors.muted}>
                       Requested {formatWhen(ride.createdAt).toLowerCase()}
                     </AppText>
+                    {rideTypeLabel(ride) ? <RideTypeBadge ride={ride} style={{ marginTop: 6 }} /> : null}
                   </View>
                   <View style={{ alignItems: 'flex-end' }}>
                     <AppText size={22} weight="extra">
@@ -174,7 +193,7 @@ export default function RequestsScreen() {
                       label={accepting === ride.id ? 'Accepting…' : 'Accept'}
                       onPress={() => onAccept(ride.id)}
                       loading={accepting === ride.id}
-                      disabled={Boolean(activeDriverRide) || (accepting !== null && accepting !== ride.id)}
+                      disabled={accepting !== null && accepting !== ride.id}
                     />
                   </View>
                 </View>

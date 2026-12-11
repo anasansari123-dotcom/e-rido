@@ -1,5 +1,5 @@
 import { colors } from './theme';
-import type { Place, RideStatus } from './types';
+import type { Place, Ride, RideStatus, RideType } from './types';
 
 export const places: Place[] = [
   { id: 'cp', name: 'Connaught Place', area: 'Central Delhi', lat: 28.6315, lng: 77.2167 },
@@ -146,6 +146,64 @@ export function fareForDistance(distanceKm: number) {
   if (distanceKm <= fareSlabs.shortKm) return fareSlabs.shortFare;
   if (distanceKm <= fareSlabs.midKm) return fareSlabs.midFare;
   return fareSlabs.midFare + Math.ceil(distanceKm - fareSlabs.midKm - 1e-9) * fareSlabs.extraPerKm;
+}
+
+// Private and Sharing rides. Same rules as the backend (fareFor / priceFor / capacityProblem in
+// backend/src/index.ts) and the rides_driver_capacity trigger in backend/sql/ride-sharing.sql.
+export const VEHICLE_SEATS = 4;
+export const MAX_SHARING_SEATS = 2;
+export const PRIVATE_FARE_MULTIPLIER = 4;
+
+export function rideFare(distanceKm: number, rideType: RideType, seats = 1) {
+  const perSeat = fareForDistance(distanceKm);
+  return rideType === 'private' ? perSeat * PRIVATE_FARE_MULTIPLIER : perSeat * Math.max(1, seats);
+}
+
+export function isSharingRide(ride: Pick<Ride, 'rideType'>) {
+  return ride.rideType === 'sharing';
+}
+
+// "Private" / "Sharing · 2 seats". Empty for rides from before ride types existed.
+export function rideTypeLabel(ride: Pick<Ride, 'rideType' | 'seats'>) {
+  if (ride.rideType === 'private') return 'Private';
+  if (ride.rideType === 'sharing') {
+    const seats = ride.seats ?? 1;
+    return `Sharing · ${seats} seat${seats === 1 ? '' : 's'}`;
+  }
+  return '';
+}
+
+// Seats a booking takes in the e-rickshaw. A private ride (or one from before ride types)
+// fills the whole vehicle.
+function seatsTaken(ride: Pick<Ride, 'rideType' | 'seats'>) {
+  return ride.rideType === 'sharing' ? Math.max(1, ride.seats ?? 1) : VEHICLE_SEATS;
+}
+
+export type DriverCapacity = {
+  // Open trips right now (accepted / arriving / ongoing).
+  trips: number;
+  seatsUsed: number;
+  seatsFree: number;
+  // True while on a private trip: nothing else can be accepted.
+  locked: boolean;
+};
+
+export function driverCapacity(activeRides: Pick<Ride, 'rideType' | 'seats'>[]): DriverCapacity {
+  const locked = activeRides.some((ride) => !isSharingRide(ride));
+  const seatsUsed = activeRides.reduce((sum, ride) => sum + seatsTaken(ride), 0);
+  return {
+    trips: activeRides.length,
+    seatsUsed: Math.min(VEHICLE_SEATS, seatsUsed),
+    seatsFree: locked ? 0 : Math.max(0, VEHICLE_SEATS - seatsUsed),
+    locked,
+  };
+}
+
+// Can a driver with these open trips accept this request?
+export function canDriverAccept(ride: Pick<Ride, 'rideType' | 'seats'>, activeRides: Pick<Ride, 'rideType' | 'seats'>[]) {
+  if (activeRides.length === 0) return true;
+  const capacity = driverCapacity(activeRides);
+  return !capacity.locked && isSharingRide(ride) && seatsTaken(ride) <= capacity.seatsFree;
 }
 
 export function passengerHeadline(status: RideStatus) {

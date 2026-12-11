@@ -3,15 +3,35 @@ import { useRouter } from 'expo-router';
 import { View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { isCaptainApp, variantRole } from '../../src/app-variant';
 import { colors } from '../../src/theme';
 import { AppText, Button, Wordmark } from '../../src/ui';
 import { openBecomePartner } from '../../src/website';
 
-const points = [
-  { value: 'Live', label: 'Ride tracking' },
-  { value: 'Free', label: 'First ride' },
-  { value: 'Local', label: 'Nagar rides' },
-];
+const points = isCaptainApp
+  ? [
+      { value: 'Live', label: 'Ride requests' },
+      { value: 'Daily', label: 'Earnings' },
+      { value: 'Local', label: 'Nagar trips' },
+    ]
+  : [
+      { value: 'Live', label: 'Ride tracking' },
+      { value: 'Free', label: 'First ride' },
+      { value: 'Local', label: 'Nagar rides' },
+    ];
+
+const copy = isCaptainApp
+  ? {
+      headline: 'Apna Nagar.\nApni Kamai.',
+      body: 'Go online, accept nearby e-rickshaw trips and track what you earn.',
+    }
+  : {
+      headline: 'Apna Nagar.\nApni Ride.',
+      body:
+        variantRole === 'passenger'
+          ? 'Real-time e-rickshaw booking in your nagar.'
+          : 'Real-time e-rickshaw booking for passengers and local service providers.',
+    };
 
 export default function WelcomeScreen() {
   const router = useRouter();
@@ -45,16 +65,32 @@ export default function WelcomeScreen() {
         <SafeAreaView style={{ flex: 1 }} edges={['top']}>
           <View style={{ flex: 1, justifyContent: 'flex-end', paddingHorizontal: 24, paddingBottom: 52 }}>
             <Wordmark light size={32} />
+            {isCaptainApp ? (
+              <View
+                style={{
+                  alignSelf: 'flex-start',
+                  marginTop: 10,
+                  backgroundColor: colors.gold,
+                  borderRadius: 999,
+                  paddingHorizontal: 14,
+                  paddingVertical: 5,
+                }}
+              >
+                <AppText size={13} weight="extra" color={colors.navyDark} style={{ letterSpacing: 1.5 }}>
+                  CAPTAIN
+                </AppText>
+              </View>
+            ) : null}
             <AppText
               size={38}
               weight="extra"
               color="#FFFFFF"
               style={{ marginTop: 22, letterSpacing: -1 }}
             >
-              Apna Nagar.{'\n'}Apni Ride.
+              {copy.headline}
             </AppText>
             <AppText color="rgba(255,255,255,0.78)" style={{ marginTop: 10 }}>
-              Real-time e-rickshaw booking for passengers and local service providers.
+              {copy.body}
             </AppText>
             <View style={{ flexDirection: 'row', gap: 8, marginTop: 22 }}>
               {points.map((point) => (
@@ -94,11 +130,37 @@ export default function WelcomeScreen() {
           gap: 10,
         }}
       >
-        <Button
-          label="Get started"
-          onPress={() => router.push({ pathname: '/role', params: { intent: 'login' } })}
-        />
-        <Button label="Become a driver partner" variant="secondary" onPress={openBecomePartner} />
+        {variantRole === 'passenger' ? (
+          // Passenger-only app: just sign in or create an account.
+          <>
+            <Button
+              label="Login"
+              onPress={() => router.push({ pathname: '/login', params: { role: 'passenger' } })}
+            />
+            <Button
+              label="Create account"
+              variant="secondary"
+              onPress={() => router.push({ pathname: '/signup', params: { role: 'passenger' } })}
+            />
+          </>
+        ) : (
+          <>
+            <Button
+              label={isCaptainApp ? 'Sign in as captain' : 'Get started'}
+              onPress={() =>
+                isCaptainApp
+                  ? router.push({ pathname: '/login', params: { role: 'driver' } })
+                  : router.push({ pathname: '/role', params: { intent: 'login' } })
+              }
+            />
+            <Button
+              label={isCaptainApp ? 'New captain? Become a partner' : 'Become a driver partner'}
+              variant="secondary"
+              // Captain app: the partner form opens inside the app. Combined app: website, as before.
+              onPress={isCaptainApp ? () => router.push('/partner-apply') : openBecomePartner}
+            />
+          </>
+        )}
       </View>
     </View>
   );

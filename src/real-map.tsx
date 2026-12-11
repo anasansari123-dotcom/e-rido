@@ -188,7 +188,7 @@ function MapFailure({ onRetry }: { onRetry: () => void }) {
   return (
     <View style={styles.overlay}>
       <Text style={styles.message}>
-        Map unavailable. Check internet, then in Google Cloud enable Maps SDK for Android, turn on billing, and add this app package com.mohdanas786.eride with the EAS keystore SHA-1 to the API key.
+        Map unavailable. Check internet, then in Google Cloud enable Maps SDK for Android, turn on billing, and add this app package {Constants.expoConfig?.android?.package ?? 'com.mohdanas786.eride'} with the EAS keystore SHA-1 to the API key.
       </Text>
       <Button label="Retry map" variant="secondary" onPress={onRetry} />
     </View>

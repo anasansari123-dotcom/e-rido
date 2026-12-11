@@ -98,6 +98,16 @@ export default function TrackingScreen() {
         fallback="/passenger"
       />
       {message ? <Banner message={message} /> : null}
+      {!finished && ride.rideType === 'sharing' ? (
+        <Banner
+          tone="info"
+          message={
+            ride.status === 'requested'
+              ? 'Sharing ride: you may share the e-rickshaw with other passengers going your way.'
+              : 'Sharing ride: the driver may pick up or drop other passengers on the way. Your fare stays the same.'
+          }
+        />
+      ) : null}
 
       {finished ? (
         <Surface style={{ alignItems: 'center', marginBottom: 14, paddingVertical: 22 }}>

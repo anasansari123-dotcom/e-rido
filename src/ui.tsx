@@ -23,7 +23,7 @@ import {
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { formatWhen, initials, inr, statusMeta } from './data';
+import { formatWhen, initials, inr, rideTypeLabel, statusMeta } from './data';
 import { colors, font, shadow } from './theme';
 import type { Ride, RideStatus } from './types';
 
@@ -410,6 +410,45 @@ export function StatusPill({ status }: { status: RideStatus }) {
   );
 }
 
+// "Private" (navy) or "Sharing · N seats" (green). Renders nothing for rides without a type.
+export function RideTypeBadge({
+  ride,
+  style,
+}: {
+  ride: Pick<Ride, 'rideType' | 'seats'>;
+  style?: StyleProp<ViewStyle>;
+}) {
+  const label = rideTypeLabel(ride);
+  if (!label) return null;
+  const sharing = ride.rideType === 'sharing';
+  return (
+    <View
+      style={[
+        {
+          alignSelf: 'flex-start',
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: 4,
+          backgroundColor: sharing ? colors.mint : colors.blueSoft,
+          paddingHorizontal: 8,
+          paddingVertical: 3,
+          borderRadius: 999,
+        },
+        style,
+      ]}
+    >
+      <MaterialCommunityIcons
+        name={sharing ? 'account-multiple' : 'account-lock'}
+        size={13}
+        color={sharing ? colors.greenDark : colors.navy}
+      />
+      <AppText size={11} weight="bold" color={sharing ? colors.greenDark : colors.navy}>
+        {label}
+      </AppText>
+    </View>
+  );
+}
+
 export function SectionLabel({ children, style }: { children: React.ReactNode; style?: StyleProp<TextStyle> }) {
   return (
     <AppText size={12} weight="bold" color={colors.muted} style={[{ letterSpacing: 0.8, marginBottom: 10 }, style]}>
@@ -507,9 +546,12 @@ export function RouteSummary({ ride }: { ride: Ride }) {
       </View>
       <View style={styles.divider} />
       <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-        <AppText color={colors.muted}>
-          {ride.distanceKm.toFixed(1)} km · {ride.minutes} min
-        </AppText>
+        <View style={{ gap: 6 }}>
+          <AppText color={colors.muted}>
+            {ride.distanceKm.toFixed(1)} km · {ride.minutes} min
+          </AppText>
+          <RideTypeBadge ride={ride} />
+        </View>
         <AppText size={18} weight="extra">
           {inr(ride.fare)}
         </AppText>
@@ -536,6 +578,7 @@ export function RideRow({ ride, onPress }: { ride: Ride; onPress?: () => void })
         <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 12 }}>
           <AppText size={12} color={colors.muted}>
             {formatWhen(ride.createdAt)}
+            {rideTypeLabel(ride) ? ` · ${rideTypeLabel(ride)}` : ''}
           </AppText>
           <StatusPill status={ride.status} />
         </View>

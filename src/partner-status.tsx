@@ -2,7 +2,10 @@ import { Ionicons } from '@expo/vector-icons';
 import { useCallback, useEffect, useState } from 'react';
 import { Pressable, View } from 'react-native';
 
+import { useRouter } from 'expo-router';
+
 import { supabase } from '../utils/supabase';
+import { isCaptainApp } from './app-variant';
 import { colors } from './theme';
 import { AppText } from './ui';
 import { openBecomePartner } from './website';
@@ -55,6 +58,7 @@ function shortDate(value: string) {
 }
 
 export function PartnerStatusCard({ application, loaded }: { application: PartnerApplicationStatus | null; loaded: boolean }) {
+  const router = useRouter();
   if (!loaded) return null;
 
   const meta = !application
@@ -63,7 +67,9 @@ export function PartnerStatusCard({ application, loaded }: { application: Partne
         tone: colors.navy,
         bg: colors.blueSoft,
         title: 'Complete your partner KYC',
-        body: 'Submit Aadhaar, PAN, licence, RC and a live photo on the MTUK website. Pickup unlocks after admin approval.',
+        body: isCaptainApp
+          ? 'Fill the partner form and take a live photo. Pickup unlocks after admin approval.'
+          : 'Submit Aadhaar, PAN, licence, RC and a live photo on the MTUK website. Pickup unlocks after admin approval.',
         action: 'Open partner form',
       }
     : application.status === 'rejected'
@@ -126,7 +132,8 @@ export function PartnerStatusCard({ application, loaded }: { application: Partne
       {meta.action ? (
         <Pressable
           accessibilityRole="button"
-          onPress={openBecomePartner}
+          // Captain app: fill the form inside the app. Combined app: website, as before.
+          onPress={isCaptainApp ? () => router.push('/partner-apply') : openBecomePartner}
           style={({ pressed }) => ({
             alignSelf: 'flex-start',
             flexDirection: 'row',
@@ -142,7 +149,7 @@ export function PartnerStatusCard({ application, loaded }: { application: Partne
           <AppText size={13} weight="bold" color="#FFFFFF">
             {meta.action}
           </AppText>
-          <Ionicons name="open-outline" size={14} color="#FFFFFF" />
+          <Ionicons name={isCaptainApp ? 'chevron-forward' : 'open-outline'} size={14} color="#FFFFFF" />
         </Pressable>
       ) : null}
     </View>

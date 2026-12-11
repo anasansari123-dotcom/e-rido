@@ -13,6 +13,7 @@ import { useState } from 'react';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { Platform, Text, useWindowDimensions, View } from 'react-native';
 
+import { roleAllowed } from '../src/app-variant';
 import { IntroVideo } from '../src/intro-video';
 import { usePushNotifications } from '../src/push-notifications';
 import { StoreProvider, useStore } from '../src/store';
@@ -49,7 +50,10 @@ function RootNavigator({ fontsReady }: { fontsReady: boolean }) {
   const pathname = usePathname();
   const [introDone, setIntroDone] = useState(false);
   const booting = !fontsReady || !ready || !introDone;
-  usePushNotifications(user?.id ?? null, user?.role ?? null, !booting, declineRide);
+  // A passenger-only / captain-only build does not take ride alerts for the other role's account
+  // (that account sees the "use the other app" screen until it signs out).
+  const pushUser = user && roleAllowed(user.role) ? user : null;
+  usePushNotifications(pushUser?.id ?? null, pushUser?.role ?? null, !booting, declineRide);
 
   return (
     <View style={{ flex: 1 }}>

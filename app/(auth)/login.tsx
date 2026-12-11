@@ -2,6 +2,7 @@ import { Redirect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { Pressable, View } from 'react-native';
 
+import { appName, isCaptainApp, variantRole } from '../../src/app-variant';
 import { firstParam } from '../../src/data';
 import { useStore } from '../../src/store';
 import { colors } from '../../src/theme';
@@ -13,7 +14,9 @@ export default function LoginScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{ role?: string }>();
   const roleParam = firstParam(params.role);
-  const role: Role | null = roleParam === 'driver' || roleParam === 'passenger' ? roleParam : null;
+  // A passenger-only or captain-only build always signs in its own role.
+  const role: Role | null =
+    variantRole ?? (roleParam === 'driver' || roleParam === 'passenger' ? roleParam : null);
   const { login, sendEmailOtp, verifyEmailOtp } = useStore();
   const [method, setMethod] = useState<'password' | 'otp'>('password');
   const [email, setEmail] = useState('');
@@ -76,7 +79,7 @@ export default function LoginScreen() {
       <ScreenHeader
         title="Welcome back"
         subtitle={role === 'driver' ? 'Sign in to your service provider account.' : 'Sign in to book an e-rickshaw.'}
-        fallback="/role"
+        fallback={variantRole ? '/welcome' : '/role'}
       />
       <AppText size={12} weight="bold" color={colors.green} style={{ letterSpacing: 0.8, marginBottom: 14 }}>
         {role === 'driver' ? 'SERVICE PROVIDER' : 'PASSENGER'}
@@ -158,31 +161,37 @@ export default function LoginScreen() {
       <Pressable
         accessibilityRole="button"
         onPress={() =>
-          role === 'driver' ? openBecomePartner() : router.replace({ pathname: '/signup', params: { role } })
+          role === 'driver'
+            ? isCaptainApp
+              ? router.push('/partner-apply')
+              : openBecomePartner()
+            : router.replace({ pathname: '/signup', params: { role } })
         }
         style={{ marginTop: 18 }}
       >
         <AppText center color={colors.inkSoft}>
-          New to MTUK Nagar Ride?{' '}
+          New to {appName}?{' '}
           <AppText weight="bold" color={colors.green}>
             {role === 'driver' ? 'Become a partner' : 'Create an account'}
           </AppText>
         </AppText>
       </Pressable>
-      <Pressable
-        accessibilityRole="button"
-        onPress={() =>
-          router.replace({
-            pathname: '/login',
-            params: { role: role === 'driver' ? 'passenger' : 'driver' },
-          })
-        }
-        style={{ marginTop: 8 }}
-      >
-        <AppText center size={13} color={colors.muted}>
-          {role === 'driver' ? 'Want to book a ride instead?' : 'Drive an e-rickshaw instead?'}
-        </AppText>
-      </Pressable>
+      {variantRole ? null : (
+        <Pressable
+          accessibilityRole="button"
+          onPress={() =>
+            router.replace({
+              pathname: '/login',
+              params: { role: role === 'driver' ? 'passenger' : 'driver' },
+            })
+          }
+          style={{ marginTop: 8 }}
+        >
+          <AppText center size={13} color={colors.muted}>
+            {role === 'driver' ? 'Want to book a ride instead?' : 'Drive an e-rickshaw instead?'}
+          </AppText>
+        </Pressable>
+      )}
     </Page>
   );
 }

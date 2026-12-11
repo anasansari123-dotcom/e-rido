@@ -1,5 +1,5 @@
 import { supabase } from './supabase';
-import type { Place } from '../src/types';
+import type { Place, RideType } from '../src/types';
 
 const apiUrl = process.env.EXPO_PUBLIC_API_URL?.replace(/\/$/, '') ?? '';
 
@@ -149,6 +149,9 @@ export type RouteQuote = {
   fare: number;
   polyline: string;
   source: 'route' | 'estimate';
+  // Sent by servers with Private/Sharing; older servers send only `fare` (1-seat sharing).
+  fares?: { sharing: number; private: number };
+  seats?: { vehicle: number; maxSharing: number };
 };
 
 // One token per search session: Google bills the typed autocomplete requests as a single
@@ -259,6 +262,8 @@ export type BookedRide = {
   fare: number;
   distanceKm: number;
   minutes: number;
+  rideType?: RideType;
+  seats?: number;
   status: string;
   otp: string;
   createdAt: string;
@@ -279,6 +284,8 @@ export function createRide(input: {
   dropArea: string;
   dropLat: number;
   dropLng: number;
+  rideType: RideType;
+  seats: number;
 }) {
   // The server prices the ride from the route; the app never sends a fare.
   return apiRequest<{ ride: BookedRide }>('/rides', {

@@ -3,13 +3,13 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, TextInput, View } from 'react-native';
 
-import { firstParam, inr, places, quoteBetween } from '../../src/data';
+import { firstParam, inr, MAX_SHARING_SEATS, places, quoteBetween, rideFare } from '../../src/data';
 import { decodePolyline } from '../../src/polyline';
 import { RealMap } from '../../src/real-map';
 import { useStore } from '../../src/store';
 import { colors, font, shadow } from '../../src/theme';
 import { AppText, Banner, Button, Page, ScreenHeader } from '../../src/ui';
-import type { Place } from '../../src/types';
+import type { Place, RideType } from '../../src/types';
 import { useCurrentLocation } from '../../src/use-current-location';
 import { LocationBanner } from '../../src/location-banner';
 import {
@@ -83,6 +83,8 @@ export default function BookScreen() {
   const [resolvingPlace, setResolvingPlace] = useState(false);
   const [route, setRoute] = useState<{ key: string; quote: RouteQuote | null }>({ key: '', quote: null });
   const [pickupEdited, setPickupEdited] = useState(false);
+  const [rideType, setRideType] = useState<RideType>('sharing');
+  const [seats, setSeats] = useState(1);
   const {
     place: currentLocation,
     loading: locating,
@@ -118,6 +120,16 @@ export default function BookScreen() {
   // Show the Routes API fare once it arrives; the straight-line estimate is only a fallback.
   const quoting = Boolean(currentKey) && route.key !== currentKey;
   const quote = route.key === currentKey && route.quote ? route.quote : estimate;
+  // Prices from the server quote when it sends them; same formula locally otherwise.
+  const sharingSeatFare = quote
+    ? (route.key === currentKey && route.quote?.fares?.sharing) || rideFare(quote.distanceKm, 'sharing', 1)
+    : 0;
+  const privateFare = quote
+    ? (route.key === currentKey && route.quote?.fares?.private) || rideFare(quote.distanceKm, 'private')
+    : 0;
+  const maxSeats = (route.key === currentKey && route.quote?.seats?.maxSharing) || MAX_SHARING_SEATS;
+  const bookedSeats = rideType === 'sharing' ? Math.min(seats, maxSeats) : 1;
+  const total = rideType === 'private' ? privateFare : sharingSeatFare * bookedSeats;
   const routePath = useMemo(
     () => (route.key === currentKey && route.quote?.polyline ? decodePolyline(route.quote.polyline) : undefined),
     [currentKey, route],
@@ -282,6 +294,8 @@ export default function BookScreen() {
       dropArea: drop.area,
       dropLat: drop.lat,
       dropLng: drop.lng,
+      rideType,
+      seats: bookedSeats,
     });
     setSubmitting(false);
     if (!result.ok) {
@@ -297,38 +311,46 @@ export default function BookScreen() {
       footer={
         quote ? (
           <>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-              <View
-                style={{
-                  width: 44,
-                  height: 44,
-                  borderRadius: 14,
-                  backgroundColor: colors.mint,
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                }}
-              >
-                <MaterialCommunityIcons name="rickshaw" size={24} color={colors.green} />
-              </View>
-              <View style={{ flex: 1 }}>
-                <AppText weight="bold">E-Rickshaw</AppText>
-                <AppText size={12} color={colors.muted}>
-                  {quote.distanceKm.toFixed(1)} km · {quote.minutes} min
-                </AppText>
-              </View>
-              <AppText size={22} weight="extra">
-                {inr(quote.fare)}
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+              <AppText weight="bold">Choose your ride</AppText>
+              <AppText size={12} color={colors.muted}>
+                {quote.distanceKm.toFixed(1)} km · {quote.minutes} min
               </AppText>
             </View>
+            <View style={{ flexDirection: 'row', gap: 10 }}>
+              <RideTypeCard
+                icon="account-multiple"
+                title="Sharing"
+                price={`${inr(sharingSeatFare)}/seat`}
+                detail="Others may join on the way"
+                selected={rideType === 'sharing'}
+                onPress={() => setRideType('sharing')}
+              />
+              <RideTypeCard
+                icon="rickshaw"
+                title="Private"
+                price={inr(privateFare)}
+                detail="Whole e-rickshaw, only you"
+                selected={rideType === 'private'}
+                onPress={() => setRideType('private')}
+              />
+            </View>
+            {rideType === 'sharing' ? (
+              <SeatPicker value={bookedSeats} max={maxSeats} onChange={setSeats} />
+            ) : null}
             <AppText size={12} color={colors.muted}>
               {quoting
                 ? 'Checking the road route…'
-                : route.quote?.source === 'route'
-                  ? 'Fare from the road route. Pay the driver in cash when you arrive.'
-                  : 'Pay the driver in cash when you arrive.'}
+                : rideType === 'sharing'
+                  ? 'The driver may pick up and drop other passengers on the way. Pay in cash when you arrive.'
+                  : 'No other passenger will be picked up. Pay in cash when you arrive.'}
             </AppText>
             <Button
-              label={submitting ? 'Booking…' : `Confirm · ${inr(quote.fare)}`}
+              label={
+                submitting
+                  ? 'Booking…'
+                  : `Book ${rideType === 'private' ? 'Private' : 'Sharing'} · ${inr(total)}`
+              }
               onPress={confirm}
               loading={submitting}
               disabled={quoting}
@@ -476,6 +498,99 @@ export default function BookScreen() {
         </Pressable>
       ) : null}
     </Page>
+  );
+}
+
+function RideTypeCard({
+  icon,
+  title,
+  price,
+  detail,
+  selected,
+  onPress,
+}: {
+  icon: 'account-multiple' | 'rickshaw';
+  title: string;
+  price: string;
+  detail: string;
+  selected: boolean;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="radio"
+      accessibilityState={{ selected }}
+      accessibilityLabel={`${title}, ${price}. ${detail}`}
+      onPress={onPress}
+      style={({ pressed }) => ({
+        flex: 1,
+        borderRadius: 16,
+        borderWidth: 2,
+        borderColor: selected ? colors.green : colors.line,
+        backgroundColor: selected ? colors.mint : colors.white,
+        padding: 12,
+        opacity: pressed ? 0.85 : 1,
+      })}
+    >
+      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+        <MaterialCommunityIcons name={icon} size={22} color={selected ? colors.greenDark : colors.inkSoft} />
+        <Ionicons
+          name={selected ? 'radio-button-on' : 'radio-button-off'}
+          size={18}
+          color={selected ? colors.green : colors.muted}
+        />
+      </View>
+      <AppText weight="bold" style={{ marginTop: 6 }}>
+        {title}
+      </AppText>
+      <AppText size={18} weight="extra">
+        {price}
+      </AppText>
+      <AppText size={11} color={colors.muted} numberOfLines={2}>
+        {detail}
+      </AppText>
+    </Pressable>
+  );
+}
+
+function SeatPicker({ value, max, onChange }: { value: number; max: number; onChange: (seats: number) => void }) {
+  const options = Array.from({ length: Math.max(1, max) }, (_, index) => index + 1);
+  return (
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+      <AppText size={13} weight="semibold" color={colors.inkSoft}>
+        Seats
+      </AppText>
+      <View style={{ flexDirection: 'row', gap: 8 }}>
+        {options.map((count) => {
+          const selected = count === value;
+          return (
+            <Pressable
+              key={count}
+              accessibilityRole="radio"
+              accessibilityState={{ selected }}
+              accessibilityLabel={`${count} seat${count === 1 ? '' : 's'}`}
+              onPress={() => onChange(count)}
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 4,
+                borderRadius: 999,
+                borderWidth: 1.5,
+                borderColor: selected ? colors.green : colors.line,
+                backgroundColor: selected ? colors.green : colors.white,
+                paddingHorizontal: 14,
+                paddingVertical: 6,
+              }}
+            >
+              <Ionicons name="person" size={13} color={selected ? '#FFFFFF' : colors.inkSoft} />
+              <AppText size={13} weight="bold" color={selected ? '#FFFFFF' : colors.inkSoft}>
+                {count}
+              </AppText>
+            </Pressable>
+          );
+        })}
+      </View>
+    </View>
   );
 }
 

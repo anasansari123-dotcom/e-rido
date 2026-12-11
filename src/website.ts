@@ -1,7 +1,7 @@
 import { Alert, Linking } from 'react-native';
 
 // Public MTUK website (the Next.js site). Driver / partner sign-ups happen there, not in the app.
-const WEBSITE_URL = (process.env.EXPO_PUBLIC_WEBSITE_URL || 'https://m-tuk.vercel.app').trim().replace(/\/+$/, '');
+const WEBSITE_URL = (process.env.EXPO_PUBLIC_WEBSITE_URL || 'https://www.mtuk.in').trim().replace(/\/+$/, '');
 
 export const PARTNER_URL = WEBSITE_URL ? `${WEBSITE_URL}/partner` : '';
 

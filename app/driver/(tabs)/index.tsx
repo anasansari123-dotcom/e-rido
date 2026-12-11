@@ -4,19 +4,19 @@ import { useState } from 'react';
 import { Pressable, RefreshControl, ScrollView, Switch, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { firstName, greeting, inr, statusMeta } from '../../../src/data';
+import { firstName, greeting, inr, statusMeta, VEHICLE_SEATS } from '../../../src/data';
 import { PartnerStatusCard, usePartnerApplication } from '../../../src/partner-status';
 import { useProfilePhoto } from '../../../src/profile-photo';
 import { RealMap } from '../../../src/real-map';
 import { useStore } from '../../../src/store';
 import { colors, shadow } from '../../../src/theme';
-import { AppText, Avatar, Banner, Wordmark } from '../../../src/ui';
+import { AppText, Avatar, Banner, RideTypeBadge, Wordmark } from '../../../src/ui';
 import { useCurrentLocation } from '../../../src/use-current-location';
 import { LocationBanner } from '../../../src/location-banner';
 
 export default function DriverHome() {
   const router = useRouter();
-  const { user, online, setOnline, driverRides, activeDriverRide, incoming, refreshRides } = useStore();
+  const { user, online, setOnline, driverRides, activeDriverRides, capacity, incoming, refreshRides } = useStore();
   const [refreshing, setRefreshing] = useState(false);
   const [message, setMessage] = useState('');
   const {
@@ -159,12 +159,25 @@ export default function DriverHome() {
           ))}
         </View>
 
-        {activeDriverRide ? (
+        {activeDriverRides.length > 0 ? (
+          <View style={{ marginTop: 16, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+            <AppText size={12} weight="bold" color={colors.green}>
+              {activeDriverRides.length > 1 ? `CURRENT TRIPS (${activeDriverRides.length})` : 'CURRENT TRIP'}
+            </AppText>
+            {!capacity.locked ? (
+              <AppText size={12} weight="bold" color={colors.inkSoft}>
+                {capacity.seatsUsed}/{VEHICLE_SEATS} seats filled
+              </AppText>
+            ) : null}
+          </View>
+        ) : null}
+        {activeDriverRides.map((ride) => (
           <Pressable
+            key={ride.id}
             accessibilityRole="button"
-            onPress={() => router.push({ pathname: '/driver/trip', params: { id: activeDriverRide.id } })}
+            onPress={() => router.push({ pathname: '/driver/trip', params: { id: ride.id } })}
             style={{
-              marginTop: 16,
+              marginTop: 10,
               backgroundColor: colors.white,
               borderRadius: 18,
               borderWidth: 1,
@@ -174,22 +187,22 @@ export default function DriverHome() {
               padding: 14,
             }}
           >
-            <AppText size={12} weight="bold" color={colors.green}>
-              CURRENT TRIP
-            </AppText>
-            <AppText weight="bold" style={{ marginTop: 4 }}>
-              {activeDriverRide.passengerName}
-            </AppText>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <AppText weight="bold" numberOfLines={1} style={{ flex: 1 }}>
+                {ride.passengerName}
+              </AppText>
+              <RideTypeBadge ride={ride} />
+            </View>
             <AppText size={13} color={colors.muted}>
-              {activeDriverRide.pickup} to {activeDriverRide.drop}
+              {ride.pickup} to {ride.drop}
             </AppText>
             <AppText size={13} weight="semibold" style={{ marginTop: 6 }}>
-              {statusMeta[activeDriverRide.status].label} · {inr(activeDriverRide.fare)}
+              {statusMeta[ride.status].label} · {inr(ride.fare)}
             </AppText>
           </Pressable>
-        ) : null}
+        ))}
 
-        {online && !activeDriverRide && incoming.length > 0 ? (
+        {online && incoming.length > 0 ? (
           <Pressable
             accessibilityRole="button"
             onPress={() => router.push('/driver/requests')}
@@ -221,10 +234,12 @@ export default function DriverHome() {
             </View>
             <View style={{ flex: 1 }}>
               <AppText weight="extra" color={colors.greenDeep}>
-                New ride {incoming.length === 1 ? 'request' : 'requests'}
+                {capacity.trips > 0 ? 'Sharing' : 'New ride'} {incoming.length === 1 ? 'request' : 'requests'}
               </AppText>
               <AppText size={13} color={colors.greenDark}>
-                Tap to see pickup, drop and fare.
+                {capacity.trips > 0
+                  ? `${capacity.seatsFree} seat${capacity.seatsFree === 1 ? '' : 's'} free. Tap to pick up more passengers.`
+                  : 'Tap to see pickup, drop and fare.'}
               </AppText>
             </View>
             <Ionicons name="chevron-forward" size={20} color={colors.greenDeep} />

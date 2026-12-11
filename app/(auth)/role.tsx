@@ -1,7 +1,8 @@
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { Redirect, useLocalSearchParams, useRouter } from 'expo-router';
 import { Pressable, View } from 'react-native';
 
+import { variantRole } from '../../src/app-variant';
 import { firstParam } from '../../src/data';
 import { colors } from '../../src/theme';
 import { AppText, Page, ScreenHeader } from '../../src/ui';
@@ -32,6 +33,13 @@ export default function RoleScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{ intent?: string }>();
   const intent = firstParam(params.intent) === 'login' ? 'login' : 'signup';
+
+  // Passenger-only / captain-only builds have nothing to choose. New captains still apply on the
+  // website, which the captain login screen links to.
+  if (variantRole) {
+    const pathname = intent === 'signup' && variantRole === 'passenger' ? '/signup' : '/login';
+    return <Redirect href={{ pathname, params: { role: variantRole } }} />;
+  }
 
   return (
     <Page bottomInset>

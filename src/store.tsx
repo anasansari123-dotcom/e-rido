@@ -16,8 +16,18 @@ import {
   type BookedRide,
 } from '../utils/api';
 import { supabase } from '../utils/supabase';
-import { expireStaleRides, isDriverOpen, isPassengerOpen, isRideExpired, normalizePhone } from './data';
-import type { Account, PublicAccount, Ride, RideStatus, Role, SignupInput } from './types';
+import { roleAllowed, variantRole } from './app-variant';
+import {
+  canDriverAccept,
+  driverCapacity,
+  expireStaleRides,
+  isDriverOpen,
+  isPassengerOpen,
+  isRideExpired,
+  normalizePhone,
+  type DriverCapacity,
+} from './data';
+import type { Account, PublicAccount, Ride, RideStatus, RideType, Role, SignupInput } from './types';
 import { unregisterPushToken } from './push-notifications';
 import { goOffline } from './share-location';
 
@@ -46,6 +56,8 @@ type RideBooking = {
   dropArea: string;
   dropLat: number;
   dropLng: number;
+  rideType: RideType;
+  seats: number;
 };
 
 type StoreValue = {
@@ -54,8 +66,12 @@ type StoreValue = {
   online: boolean;
   passengerRides: Ride[];
   activePassengerRide: Ride | null;
+  // Requests this driver can accept now (a sharing trip with free seats still gets sharing requests).
   incoming: Ride[];
+  // The driver's first open trip; activeDriverRides has all of them (several on a sharing trip).
   activeDriverRide: Ride | null;
+  activeDriverRides: Ride[];
+  capacity: DriverCapacity;
   driverRides: Ride[];
   rideById: (id: string) => Ride | null;
   login: (email: string, password: string, role: Role) => Promise<Result>;
@@ -64,7 +80,7 @@ type StoreValue = {
   signup: (input: SignupInput) => Promise<Result>;
   logout: () => void;
   bookRide: (input: RideBooking) => Promise<{ ok: true; ride: Ride } | { ok: false; error: string }>;
-  acceptRide: (id: string) => Promise<boolean>;
+  acceptRide: (id: string) => Promise<Result>;
   declineRide: (id: string) => void;
   advanceRide: (id: string, otp?: string) => Promise<Result>;
   cancelRide: (id: string, reason?: string) => Promise<Result>;
@@ -137,6 +153,8 @@ function bookedToRide(ride: BookedRide): Ride {
     fare: ride.fare,
     distanceKm: ride.distanceKm,
     minutes: ride.minutes,
+    rideType: ride.rideType === 'private' || ride.rideType === 'sharing' ? ride.rideType : undefined,
+    seats: typeof ride.seats === 'number' && ride.seats > 0 ? ride.seats : undefined,
     status: ride.status as RideStatus,
     otp: ride.otp,
     createdAt: ride.createdAt,
@@ -239,6 +257,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [state, setState] = useState<State>({ ...fresh(), ready: false });
   const [openRequests, setOpenRequests] = useState<Ride[]>([]);
   const stateRef = useRef(state);
+  const openRequestsRef = useRef(openRequests);
+
+  useEffect(() => {
+    openRequestsRef.current = openRequests;
+  }, [openRequests]);
 
   useEffect(() => {
     stateRef.current = state;
@@ -334,18 +357,29 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       .sort((a, b) => +new Date(b.createdAt) - +new Date(a.createdAt));
   }, [state.rides, user]);
 
-  const activeDriverRide = driverRides.find((ride) => isDriverOpen(ride.status) && !isRideExpired(ride)) ?? null;
+  const activeDriverRides = useMemo(
+    () =>
+      driverRides
+        .filter((ride) => isDriverOpen(ride.status) && !isRideExpired(ride))
+        // Oldest first: the order the passengers were picked up / will be dropped.
+        .sort((a, b) => +new Date(a.acceptedAt ?? a.createdAt) - +new Date(b.acceptedAt ?? b.createdAt)),
+    [driverRides],
+  );
+  const activeDriverRide = activeDriverRides[0] ?? null;
+  const capacity = useMemo(() => driverCapacity(activeDriverRides), [activeDriverRides]);
 
   const incoming = useMemo(() => {
     if (!user || user.role !== 'driver' || !user.verified || !state.online) return [];
     const hidden = new Set(state.dismissed[user.phone] ?? []);
     return openRequests
       .filter((ride) => ride.status === 'requested' && !isRideExpired(ride) && !hidden.has(ride.id))
+      .filter((ride) => canDriverAccept(ride, activeDriverRides))
       .sort((a, b) => +new Date(a.createdAt) - +new Date(b.createdAt));
-  }, [openRequests, state.dismissed, state.online, user]);
+  }, [activeDriverRides, openRequests, state.dismissed, state.online, user]);
 
   useEffect(() => {
-    if (!user || user.role !== 'driver' || !user.verified || !state.online) return;
+    // The passenger-only build never polls ride requests, even if a driver account is still signed in.
+    if (!user || user.role !== 'driver' || !roleAllowed('driver') || !user.verified || !state.online) return;
     let stop = false;
     const load = () => {
       listOpenRides().then((result) => {
@@ -410,8 +444,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       await supabase.auth.signOut();
       return {
         ok: false,
-        error:
-          account.role === 'driver'
+        error: variantRole
+          ? account.role === 'driver'
+            ? 'This is a captain (service provider) account. Please sign in on the MTUK Captain app.'
+            : 'This is a passenger account. Please sign in on the MTUK Nagar Ride app.'
+          : account.role === 'driver'
             ? 'This email is registered as a service provider. Switch role and try again.'
             : 'This email is registered as a passenger. Switch role and try again.',
       };
@@ -532,22 +569,36 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     return { ok: true as const, ride };
   }, []);
 
-  const acceptRide = useCallback(async (id: string) => {
+  const acceptRide = useCallback(async (id: string): Promise<Result> => {
     const session = stateRef.current.accounts.find((item) => item.id === stateRef.current.sessionId);
-    if (!session || session.role !== 'driver' || !session.verified || !stateRef.current.online) return false;
-    const busy = stateRef.current.rides.some(
-      (ride) => ride.driverPhone === session.phone && isDriverOpen(ride.status) && !isRideExpired(ride),
+    if (!session || session.role !== 'driver' || !session.verified) {
+      return { ok: false, error: 'Your partner account is not verified yet.' };
+    }
+    if (!stateRef.current.online) return { ok: false, error: 'Go online to accept rides.' };
+    const open = stateRef.current.rides.filter(
+      (ride) =>
+        (ride.driverId === session.id || (!ride.driverId && ride.driverPhone === session.phone)) &&
+        isDriverOpen(ride.status) &&
+        !isRideExpired(ride),
     );
-    if (busy) return false;
+    const request = openRequestsRef.current.find((ride) => ride.id === id);
+    if (request && !canDriverAccept(request, open)) {
+      return {
+        ok: false,
+        error: driverCapacity(open).locked
+          ? 'Finish your current trip before accepting another.'
+          : 'Not enough free seats in your e-rickshaw for this booking.',
+      };
+    }
     const result = await acceptOpenRide(id);
-    if (!result.ok) return false;
+    if (!result.ok) return { ok: false, error: result.error };
     const ride = bookedToRide(result.data.ride);
     setState((current) => ({
       ...current,
       rides: [ride, ...current.rides.filter((item) => item.id !== id)],
     }));
     setOpenRequests((current) => current.filter((item) => item.id !== id));
-    return true;
+    return { ok: true };
   }, []);
 
   const declineRide = useCallback((id: string) => {
@@ -632,6 +683,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       activePassengerRide,
       incoming,
       activeDriverRide,
+      activeDriverRides,
+      capacity,
       driverRides,
       rideById,
       login,
@@ -650,7 +703,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [
       acceptRide,
       activeDriverRide,
+      activeDriverRides,
       activePassengerRide,
+      capacity,
       advanceRide,
       bookRide,
       cancelRide,

@@ -4,7 +4,17 @@ import { useEffect, useMemo, useState } from 'react';
 import { Pressable, RefreshControl, ScrollView, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { fareSlabs, firstName, formatWhen, greeting, inr, kmBetween, passengerHeadline, quoteBetween } from '../../../src/data';
+import {
+  fareSlabs,
+  firstName,
+  formatWhen,
+  greeting,
+  inr,
+  kmBetween,
+  passengerHeadline,
+  PRIVATE_FARE_MULTIPLIER,
+  quoteBetween,
+} from '../../../src/data';
 import { RealMap } from '../../../src/real-map';
 import { useStore } from '../../../src/store';
 import { colors, shadow } from '../../../src/theme';
@@ -477,8 +487,9 @@ export default function PassengerHome() {
               ['pricetag-outline', 'Fare locked at booking, no surge'],
               [
                 'cash-outline',
-                `${inr(fareSlabs.shortFare)} up to ${fareSlabs.shortKm} km · ${inr(fareSlabs.midFare)} up to ${fareSlabs.midKm} km · +${inr(fareSlabs.extraPerKm)}/km after`,
+                `Sharing seat: ${inr(fareSlabs.shortFare)} up to ${fareSlabs.shortKm} km · ${inr(fareSlabs.midFare)} up to ${fareSlabs.midKm} km · +${inr(fareSlabs.extraPerKm)}/km after`,
               ],
+              ['person-outline', `Private ride: whole e-rickshaw for ${PRIVATE_FARE_MULTIPLIER}× the seat fare`],
               ['shield-checkmark-outline', 'OTP check before every ride'],
             ].map(([icon, text]) => (
               <View key={text} style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
