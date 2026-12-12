@@ -1,13 +1,15 @@
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Platform, Pressable, TextInput, View } from 'react-native';
 
-import { firstParam, formatWhen, passengerHeadline, rideSteps } from '../../src/data';
+import { firstParam, formatWhen, inr, passengerHeadline, rideFare, rideSteps, rideTypeLabel } from '../../src/data';
+import { useLang } from '../../src/i18n';
 import { RealMap } from '../../src/real-map';
+import { SafetyBar } from '../../src/safety';
 import { useStore } from '../../src/store';
 import { colors, font } from '../../src/theme';
-import type { RideStatus } from '../../src/types';
+import type { Ride, RideStatus } from '../../src/types';
 import { formatArrival, formatDistance, useDriverTracking } from '../../src/use-driver-tracking';
 import type { DriverTracking } from '../../utils/api';
 import {
@@ -24,6 +26,75 @@ import {
   ScreenHeader,
   Surface,
 } from '../../src/ui';
+
+// While no driver has accepted: a sharing passenger who waits too long can switch to Private
+// (any driver can take it), and a private passenger can switch to Sharing to save money.
+const SHARING_WAIT_HINT_MS = 90_000;
+
+function RideTypeSwitch({ ride, onError }: { ride: Ride; onError: (message: string) => void }) {
+  const { changeRideType } = useStore();
+  const { t } = useLang();
+  const [pending, setPending] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 15_000);
+    return () => clearInterval(timer);
+  }, []);
+  const sharing = ride.rideType === 'sharing';
+  const waitedLong = now - new Date(ride.createdAt).getTime() >= SHARING_WAIT_HINT_MS;
+  const privateFare = rideFare(ride.distanceKm, 'private');
+  // Switching keeps the number of people (seats) the passenger booked for.
+  const people = Math.max(1, ride.seats ?? 1);
+  const sharingFare = rideFare(ride.distanceKm, 'sharing', people);
+
+  async function switchTo(rideType: 'private' | 'sharing') {
+    if (pending) return;
+    setPending(true);
+    onError('');
+    const result = await changeRideType(ride.id, rideType, people);
+    setPending(false);
+    if (!result.ok) onError(result.error);
+  }
+
+  return (
+    <Surface style={{ marginBottom: 14, gap: 10 }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+        <MaterialCommunityIcons name={sharing ? 'account-multiple' : 'account-lock'} size={22} color={colors.green} />
+        <View style={{ flex: 1 }}>
+          <AppText weight="bold">{rideTypeLabel(ride)}</AppText>
+          <AppText size={12} color={colors.muted}>
+            {sharing
+              ? 'You may share the e-rickshaw with others going your way.'
+              : 'The whole e-rickshaw is yours. No other passenger.'}
+          </AppText>
+        </View>
+      </View>
+      {/* Private is for one passenger only, so a group booking stays Sharing. */}
+      {sharing && people === 1 ? (
+        <>
+          {waitedLong ? (
+            <AppText size={13} weight="semibold" color={colors.goldDark}>
+              No driver yet. A private ride pays the driver more, so it is usually accepted faster.
+            </AppText>
+          ) : null}
+          <Button
+            label={pending ? 'Switching…' : t('Switch to Private · {a}', { a: inr(privateFare) })}
+            variant={waitedLong ? undefined : 'secondary'}
+            loading={pending}
+            onPress={() => void switchTo('private')}
+          />
+        </>
+      ) : !sharing && sharingFare < privateFare ? (
+        <Button
+          label={pending ? 'Switching…' : t('Switch to Sharing · {a} (save {b})', { a: inr(sharingFare), b: inr(privateFare - sharingFare) })}
+          variant="secondary"
+          loading={pending}
+          onPress={() => void switchTo('sharing')}
+        />
+      ) : null}
+    </Surface>
+  );
+}
 
 const order: RideStatus[] = ['requested', 'accepted', 'arriving', 'ongoing', 'completed'];
 
@@ -45,6 +116,7 @@ export default function TrackingScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{ id?: string }>();
   const { user, rideById, activePassengerRide, cancelRide, refreshRides } = useStore();
+  const { t } = useLang();
   const id = firstParam(params.id);
   const found = id ? rideById(id) : activePassengerRide;
   const ride =
@@ -94,20 +166,21 @@ export default function TrackingScreen() {
     >
       <ScreenHeader
         title={finished ? 'Trip summary' : 'Your ride'}
-        subtitle={ride.updatedAt ? `Updated ${formatWhen(ride.updatedAt)}` : formatWhen(ride.createdAt)}
+        subtitle={ride.updatedAt ? t('Updated {when}', { when: formatWhen(ride.updatedAt) }) : formatWhen(ride.createdAt)}
         fallback="/passenger"
       />
       {message ? <Banner message={message} /> : null}
-      {!finished && ride.rideType === 'sharing' ? (
+      {!finished && ride.rideType === 'sharing' && ride.status !== 'requested' ? (
         <Banner
           tone="info"
           message={
-            ride.status === 'requested'
-              ? 'Sharing ride: you may share the e-rickshaw with other passengers going your way.'
-              : 'Sharing ride: the driver may pick up or drop other passengers on the way. Your fare stays the same.'
+            typeof tracking?.coRiders === 'number' && tracking.coRiders > 0
+              ? t('Sharing with {n} other passenger(s). The driver may stop for them on the way. Your fare stays {a}.', { n: tracking.coRiders, a: inr(ride.fare) })
+              : t('Sharing ride: the driver may pick up or drop other passengers on the way. Your fare stays {a}.', { a: inr(ride.fare) })
           }
         />
       ) : null}
+      {ride.status === 'requested' && ride.rideType ? <RideTypeSwitch ride={ride} onError={setMessage} /> : null}
 
       {finished ? (
         <Surface style={{ alignItems: 'center', marginBottom: 14, paddingVertical: 22 }}>
@@ -147,7 +220,7 @@ export default function TrackingScreen() {
                         latitude: driverFix.lat,
                         longitude: driverFix.lng,
                         heading: driverFix.heading,
-                        title: ride.driverName ?? 'Your driver',
+                        title: ride.driverName ?? t('Your driver'),
                       }
                     : undefined
                 }
@@ -262,6 +335,10 @@ export default function TrackingScreen() {
         </Surface>
       ) : null}
 
+      {ride.status === 'accepted' || ride.status === 'arriving' || ride.status === 'ongoing' ? (
+        <SafetyBar ride={ride} role="passenger" />
+      ) : null}
+
       <RouteSummary ride={ride} />
 
       {canCancel ? (
@@ -308,7 +385,7 @@ export default function TrackingScreen() {
               <TextInput
                 value={details}
                 onChangeText={setDetails}
-                placeholder={reason === OTHER ? 'Please write your reason' : 'Add more details (optional)'}
+                placeholder={t(reason === OTHER ? 'Please write your reason' : 'Add more details (optional)')}
                 placeholderTextColor={colors.muted}
                 multiline
                 maxLength={200}
@@ -390,6 +467,7 @@ function LiveEtaCard({
   const meters = tracking?.meters;
   const minutes = tracking?.minutes;
   const toDrop = status === 'ongoing';
+  const { t } = useLang();
 
   if (!driver || meters === undefined || minutes === undefined) {
     return (
@@ -410,14 +488,14 @@ function LiveEtaCard({
   }
 
   const arrived = status === 'arriving' || (!toDrop && minutes === 0);
-  const headline = arrived ? 'Arrived' : minutes <= 1 ? '1 min' : `${minutes} min`;
+  const headline = arrived ? t('Arrived') : t('{n} min', { n: Math.max(1, minutes) });
   const caption = arrived
     ? toDrop
       ? 'You have reached your drop'
       : 'Your driver is at the pickup point'
     : toDrop
-      ? `to your drop · ${formatDistance(meters)} left`
-      : `away · ${formatDistance(meters)} from you`;
+      ? t('to your drop · {d} left', { d: formatDistance(meters) })
+      : t('away · {d} from you', { d: formatDistance(meters) });
 
   return (
     <Surface style={{ marginBottom: 14 }}>

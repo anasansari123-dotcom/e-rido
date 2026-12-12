@@ -5,19 +5,38 @@ import { useEffect, useRef, useState } from 'react';
 import { AppState, Modal, Pressable, Vibration, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { inr, kmBetween, rideTypeLabel } from './data';
+import { distanceLabel, inr, kmBetween, sharingRouteFit, VEHICLE_SEATS } from './data';
+import { useLang } from './i18n';
 import { RIDE_REQUEST_VIBRATION } from './push-notifications';
 import { useStore } from './store';
 import { colors } from './theme';
 import type { Ride } from './types';
-import { AppText } from './ui';
+import { AppText, PassengerCountBanner } from './ui';
 
 // How long the popup waits for the captain before hiding itself (the request stays in the
 // Requests tab until it expires or someone else takes it).
 const RESPOND_SECONDS = 30;
 
-function distanceLabel(km: number) {
-  return km < 1 ? `${Math.max(50, Math.round((km * 1000) / 50) * 50)} m` : `${km.toFixed(1)} km`;
+// Last known GPS fix, refreshed while the captain is on a trip (no new location request).
+function useLastKnownPosition(enabled: boolean) {
+  const [here, setHere] = useState<{ lat: number; lng: number } | null>(null);
+  useEffect(() => {
+    if (!enabled) return;
+    let alive = true;
+    const read = () =>
+      Location.getLastKnownPositionAsync()
+        .then((position) => {
+          if (alive && position) setHere({ lat: position.coords.latitude, lng: position.coords.longitude });
+        })
+        .catch(() => {});
+    void read();
+    const timer = setInterval(read, 15_000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [enabled]);
+  return enabled ? here : null;
 }
 
 // Rapido-Captain-style popup for a new ride request while the app is open: big fare, distance
@@ -26,10 +45,17 @@ function distanceLabel(km: number) {
 export function RideRequestAlert() {
   // `incoming` only has requests this captain can take now: none during a private trip, and
   // only sharing requests that fit the free seats during a sharing trip.
-  const { incoming, online } = useStore();
+  // In the middle of a sharing trip only requests on the way ring; the rest wait in Requests.
+  const { incoming, online, activeDriverRides } = useStore();
   const [closed, setClosed] = useState<Set<string>>(() => new Set());
+  const onTrip = activeDriverRides.length > 0;
+  const here = useLastKnownPosition(online && onTrip);
 
-  const ride: Ride | null = online ? (incoming.find((item) => !closed.has(item.id)) ?? null) : null;
+  const ride: Ride | null = online
+    ? (incoming.find(
+        (item) => !closed.has(item.id) && (!onTrip || sharingRouteFit(item, activeDriverRides, here).onRoute),
+      ) ?? null)
+    : null;
   if (!ride) return null;
 
   // key: every new request gets a fresh card (countdown, distance, error).
@@ -44,7 +70,8 @@ export function RideRequestAlert() {
 
 function RequestCard({ ride, onClose }: { ride: Ride; onClose: () => void }) {
   const router = useRouter();
-  const { acceptRide, declineRide } = useStore();
+  const { acceptRide, declineRide, capacity } = useStore();
+  const { t } = useLang();
   const [accepting, setAccepting] = useState(false);
   const [error, setError] = useState('');
   const [secondsLeft, setSecondsLeft] = useState(RESPOND_SECONDS);
@@ -101,7 +128,7 @@ function RequestCard({ ride, onClose }: { ride: Ride; onClose: () => void }) {
     const result = await acceptRide(ride.id);
     setAccepting(false);
     if (!result.ok) {
-      setError(result.error || 'This ride is no longer available.');
+      setError(result.error || t('This ride is no longer available.'));
       setTimeout(() => closeRef.current(), 1500);
       return;
     }
@@ -136,27 +163,32 @@ function RequestCard({ ride, onClose }: { ride: Ride; onClose: () => void }) {
               elevation: 12,
             }}
           >
-            <View
-              style={{
-                alignSelf: 'flex-start',
-                flexDirection: 'row',
-                alignItems: 'center',
-                gap: 6,
-                backgroundColor: colors.paper,
-                borderRadius: 999,
-                paddingHorizontal: 12,
-                paddingVertical: 6,
-              }}
-            >
-              <MaterialCommunityIcons
-                name={ride.rideType === 'sharing' ? 'account-multiple' : 'rickshaw'}
-                size={18}
-                color={colors.ink}
-              />
-              <AppText size={15} weight="semibold">
-                {rideTypeLabel(ride) ? `E-Rickshaw · ${rideTypeLabel(ride)}` : 'E-Rickshaw'}
+            {/* Big and first: how many passengers, Private or Sharing. */}
+            {ride.rideType ? (
+              <PassengerCountBanner ride={ride} />
+            ) : (
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                <MaterialCommunityIcons name="rickshaw" size={18} color={colors.ink} />
+                <AppText size={15} weight="semibold">
+                  E-Rickshaw
+                </AppText>
+              </View>
+            )}
+
+            {ride.rideType ? (
+              <AppText
+                size={13}
+                weight="semibold"
+                color={ride.rideType === 'sharing' ? colors.greenDark : colors.navy}
+                style={{ marginTop: 8 }}
+              >
+                {capacity.trips > 0
+                  ? t('✅ On your route · {a} of {b} seats free', { a: capacity.seatsFree, b: VEHICLE_SEATS })
+                  : ride.rideType === 'sharing'
+                    ? t('👥 You can pick up more sharing passengers on the way.')
+                    : t('🔒 Whole e-rickshaw: no other passenger on this trip.')}
               </AppText>
-            </View>
+            ) : null}
 
             <View style={{ flexDirection: 'row', alignItems: 'flex-end', gap: 8, marginTop: 8 }}>
               <AppText size={40} weight="extra" style={{ letterSpacing: -1 }}>
@@ -176,7 +208,7 @@ function RequestCard({ ride, onClose }: { ride: Ride; onClose: () => void }) {
               <View style={{ flex: 1, gap: 14 }}>
                 <View>
                   <AppText size={22} weight="extra">
-                    {awayKm !== null ? `${distanceLabel(awayKm)} away` : 'Pickup'}
+                    {awayKm !== null ? t('{d} away', { d: distanceLabel(awayKm) }) : t('Pickup')}
                   </AppText>
                   <AppText size={16} weight="bold" numberOfLines={2}>
                     {ride.pickup}
@@ -189,7 +221,7 @@ function RequestCard({ ride, onClose }: { ride: Ride; onClose: () => void }) {
                 </View>
                 <View>
                   <AppText size={22} weight="extra">
-                    {ride.distanceKm.toFixed(1)} km trip
+                    {t('{km} km trip', { km: ride.distanceKm.toFixed(1) })}
                   </AppText>
                   <View style={{ alignSelf: 'flex-start', backgroundColor: colors.mint, borderRadius: 4, paddingHorizontal: 4 }}>
                     <AppText size={16} weight="bold" numberOfLines={2}>
@@ -219,7 +251,7 @@ function RequestCard({ ride, onClose }: { ride: Ride; onClose: () => void }) {
             >
               <Ionicons name="person-circle-outline" size={18} color="#FFFFFF" />
               <AppText size={14} weight="bold" color="#FFFFFF" numberOfLines={1} style={{ flex: 1 }}>
-                {ride.passengerName} · about {ride.minutes} min
+                {t('{name} · about {n} min', { name: ride.passengerName, n: ride.minutes })}
               </AppText>
             </View>
 

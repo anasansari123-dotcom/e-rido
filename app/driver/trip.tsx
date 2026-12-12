@@ -1,19 +1,24 @@
+import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useState } from 'react';
 import { Pressable, ScrollView, View } from 'react-native';
 
 import {
   driverActionLabel,
+  distanceLabel,
   driverHeadline,
   firstName,
   firstParam,
   formatPhone,
   inr,
   isSharingRide,
+  nextStops,
   statusMeta,
   VEHICLE_SEATS,
 } from '../../src/data';
+import { useLang } from '../../src/i18n';
 import { RealMap } from '../../src/real-map';
+import { SafetyBar } from '../../src/safety';
 import { useStore } from '../../src/store';
 import { colors } from '../../src/theme';
 import {
@@ -27,6 +32,7 @@ import {
   IconAction,
   openDirections,
   Page,
+  PassengerCountBanner,
   RideTypeBadge,
   RouteSummary,
   ScreenHeader,
@@ -39,6 +45,7 @@ export default function TripScreen() {
   const params = useLocalSearchParams<{ id?: string }>();
   const { user, rideById, activeDriverRide, activeDriverRides, capacity, incoming, online, advanceRide, refreshRides } =
     useStore();
+  const { t } = useLang();
   const id = firstParam(params.id);
   const found = id ? rideById(id) : activeDriverRide;
   const ride =
@@ -100,7 +107,7 @@ export default function TripScreen() {
             disabled={ride.status === 'arriving' && otp.length !== 4}
             onPress={async () => {
               if (ride.status === 'arriving' && otp.length !== 4) {
-                setMessage('Enter the 4-digit OTP from the passenger.');
+                setMessage(t('Enter the 4-digit OTP from the passenger.'));
                 return;
               }
               setPending(true);
@@ -113,7 +120,7 @@ export default function TripScreen() {
         ) : ride.status === 'completed' || ride.status === 'cancelled' ? (
           nextRide ? (
             <Button
-              label={`Next passenger · ${firstName(nextRide.passengerName)}`}
+              label={t('Next passenger · {name}', { name: firstName(nextRide.passengerName) })}
               onPress={() => router.replace({ pathname: '/driver/trip', params: { id: nextRide.id } })}
             />
           ) : (
@@ -128,7 +135,7 @@ export default function TripScreen() {
       {others.length > 0 ? (
         <View style={{ marginBottom: 14 }}>
           <AppText size={12} weight="bold" color={colors.muted} style={{ marginBottom: 8, letterSpacing: 0.6 }}>
-            PASSENGERS ON THIS TRIP · {capacity.seatsUsed}/{VEHICLE_SEATS} SEATS
+            {t('PASSENGERS ON THIS TRIP · {a}/{b} SEATS', { a: capacity.seatsUsed, b: VEHICLE_SEATS })}
           </AppText>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
             {[ride, ...others].map((item) => {
@@ -152,7 +159,7 @@ export default function TripScreen() {
                 >
                   <AppText size={13} weight="bold">
                     {firstName(item.passengerName)}
-                    {isSharingRide(item) ? ` · ${item.seats ?? 1} seat${(item.seats ?? 1) === 1 ? '' : 's'}` : ''}
+                    {isSharingRide(item) ? ` · ${t((item.seats ?? 1) === 1 ? 'Sharing · {n} seat' : 'Sharing · {n} seats', { n: item.seats ?? 1 })}` : ''}
                   </AppText>
                   <AppText size={11} color={statusMeta[item.status].fg}>
                     {statusMeta[item.status].label}
@@ -162,6 +169,63 @@ export default function TripScreen() {
             })}
           </ScrollView>
         </View>
+      ) : null}
+      {activeDriverRides.length > 1 ? (
+        <Surface style={{ marginBottom: 14 }}>
+          <AppText weight="bold" style={{ marginBottom: 2 }}>
+            Next stops
+          </AppText>
+          <AppText size={12} color={colors.muted} style={{ marginBottom: 10 }}>
+            Nearest first. Tap a stop to open that passenger.
+          </AppText>
+          {nextStops(activeDriverRides, currentLocation).map((stop, index) => (
+            <Pressable
+              key={stop.ride.id}
+              accessibilityRole="button"
+              onPress={() => {
+                if (stop.ride.id !== ride.id) router.setParams({ id: stop.ride.id });
+              }}
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 10,
+                paddingVertical: 8,
+                borderTopWidth: index === 0 ? 0 : 1,
+                borderTopColor: colors.line,
+              }}
+            >
+              <View
+                style={{
+                  width: 28,
+                  height: 28,
+                  borderRadius: 14,
+                  backgroundColor: stop.kind === 'pickup' ? colors.mint : colors.goldSoft,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <Ionicons
+                  name={stop.kind === 'pickup' ? 'person-add' : 'flag'}
+                  size={14}
+                  color={stop.kind === 'pickup' ? colors.greenDark : colors.goldDark}
+                />
+              </View>
+              <View style={{ flex: 1 }}>
+                <AppText size={13} weight={stop.ride.id === ride.id ? 'extra' : 'bold'} numberOfLines={1}>
+                  {t(stop.kind === 'pickup' ? 'Pick up {name}' : 'Drop {name}', { name: firstName(stop.ride.passengerName) })}
+                </AppText>
+                <AppText size={12} color={colors.muted} numberOfLines={1}>
+                  {stop.name}
+                </AppText>
+              </View>
+              {stop.km !== null ? (
+                <AppText size={12} weight="bold" color={colors.inkSoft}>
+                  {distanceLabel(stop.km)}
+                </AppText>
+              ) : null}
+            </Pressable>
+          ))}
+        </Surface>
       ) : null}
       {canAddMore && ride.status !== 'completed' && ride.status !== 'cancelled' ? (
         <Pressable
@@ -181,17 +245,22 @@ export default function TripScreen() {
           })}
         >
           <AppText size={13} weight="bold" color={colors.green} style={{ flex: 1 }}>
-            {capacity.seatsFree} seat{capacity.seatsFree === 1 ? '' : 's'} free ·{' '}
+            {t('{n} seat(s) free', { n: capacity.seatsFree })} ·{' '}
             {online
               ? incoming.length > 0
-                ? `${incoming.length} sharing request${incoming.length === 1 ? '' : 's'} nearby`
-                : 'Find more passengers'
-              : 'Go online to pick up more passengers'}
+                ? t('{n} sharing request(s) nearby', { n: incoming.length })
+                : t('Find more passengers')
+              : t('Go online to pick up more passengers')}
           </AppText>
           <AppText size={13} weight="bold" color={colors.green}>
             View
           </AppText>
         </Pressable>
+      ) : null}
+      {ride.rideType ? (
+        <View style={{ marginBottom: 10 }}>
+          <PassengerCountBanner ride={ride} compact />
+        </View>
       ) : null}
       <Surface style={{ marginBottom: 14, flexDirection: 'row', alignItems: 'center', gap: 12 }}>
         <Avatar name={ride.passengerName} size={48} />
@@ -200,7 +269,7 @@ export default function TripScreen() {
             Passenger
           </AppText>
           <AppText size={18} weight="extra" numberOfLines={1}>
-            {ride.passengerName}
+            {[ride.passengerName]}
           </AppText>
           <AppText size={13} color={colors.muted}>
             {passengerPhone ? formatPhone(passengerPhone) : 'Phone not provided'}
@@ -253,10 +322,13 @@ export default function TripScreen() {
           />
         </View>
       ) : null}
+      {ride.status === 'accepted' || ride.status === 'arriving' || ride.status === 'ongoing' ? (
+        <SafetyBar ride={ride} role="driver" />
+      ) : null}
       <RouteSummary ride={ride} />
       {ride.status === 'completed' ? (
         <AppText center color={colors.muted} style={{ marginTop: 14 }}>
-          Collect {inr(ride.fare)} in cash from the passenger.
+          {t('Collect {a} in cash from the passenger.', { a: inr(ride.fare) })}
         </AppText>
       ) : null}
     </Page>

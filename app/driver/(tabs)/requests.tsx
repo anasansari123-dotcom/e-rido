@@ -3,16 +3,25 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
 import { View } from 'react-native';
 
-import { firstParam, formatWhen, inr, kmBetween, rideTypeLabel, VEHICLE_SEATS } from '../../../src/data';
+import {
+  distanceLabel,
+  firstParam,
+  formatWhen,
+  inr,
+  sharingRouteFit,
+  VEHICLE_SEATS,
+} from '../../../src/data';
+import { useLang } from '../../../src/i18n';
 import { useStore } from '../../../src/store';
 import { colors } from '../../../src/theme';
 import type { Ride } from '../../../src/types';
-import { AppText, Avatar, Banner, Button, EmptyState, Page, PulseDot, RideTypeBadge, Surface } from '../../../src/ui';
+import { AppText, Avatar, Banner, Button, EmptyState, Page, PassengerCountBanner, PulseDot, Surface } from '../../../src/ui';
 import { useCurrentLocation } from '../../../src/use-current-location';
 
 export default function RequestsScreen() {
   const router = useRouter();
   const { incoming, online, setOnline, activeDriverRides, capacity, acceptRide, declineRide, refreshRides } = useStore();
+  const { t } = useLang();
   const [message, setMessage] = useState('');
   const [refreshing, setRefreshing] = useState(false);
   const [accepting, setAccepting] = useState<string | null>(null);
@@ -44,11 +53,11 @@ export default function RequestsScreen() {
     void onAcceptRef.current(fromNotification);
   }, [fromNotification, router]);
 
-  function awayFromPickup(ride: Ride) {
-    if (!here || ride.pickupLat === undefined || ride.pickupLng === undefined) return null;
-    const km = kmBetween(here, { lat: ride.pickupLat, lng: ride.pickupLng });
-    return km < 1 ? `${Math.max(50, Math.round((km * 1000) / 50) * 50)} m away` : `${km.toFixed(1)} km away`;
-  }
+  // During a sharing trip, requests on the way (pickup near, same direction) come first.
+  const onTrip = activeDriverRides.length > 0;
+  const listed = incoming
+    .map((ride: Ride) => ({ ride, fit: sharingRouteFit(ride, activeDriverRides, here) }))
+    .sort((a, b) => (a.fit.onRoute === b.fit.onRoute ? 0 : a.fit.onRoute ? -1 : 1));
 
   return (
     <Page
@@ -76,10 +85,10 @@ export default function RequestsScreen() {
           tone="info"
           message={
             capacity.locked
-              ? 'You are on a private ride. New requests will show after you finish it.'
+              ? t('You are on a private ride. New requests will show after you finish it.')
               : capacity.seatsFree > 0
-                ? `Sharing trip: ${capacity.seatsUsed} of ${VEHICLE_SEATS} seats filled. Showing sharing requests that fit your ${capacity.seatsFree} free seat${capacity.seatsFree === 1 ? '' : 's'}.`
-                : 'Your e-rickshaw is full. Drop a passenger to get more sharing requests.'
+                ? t('Sharing trip: {a} of {b} seats filled. Showing sharing requests that fit your {n} free seat(s).', { a: capacity.seatsUsed, b: VEHICLE_SEATS, n: capacity.seatsFree })
+                : t('Your e-rickshaw is full. Drop a passenger to get more sharing requests.')
           }
         />
       ) : null}
@@ -100,20 +109,19 @@ export default function RequestsScreen() {
         />
       ) : (
         <View style={{ gap: 12 }}>
-          {incoming.map((ride) => {
-            const away = awayFromPickup(ride);
+          {listed.map(({ ride, fit }) => {
+            const away = fit.pickupKm !== null ? distanceLabel(fit.pickupKm) : null;
             return (
               <Surface key={ride.id}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
                   <Avatar name={ride.passengerName} size={40} />
                   <View style={{ flex: 1 }}>
                     <AppText weight="bold" numberOfLines={1}>
-                      {ride.passengerName}
+                      {[ride.passengerName]}
                     </AppText>
                     <AppText size={12} color={colors.muted}>
-                      Requested {formatWhen(ride.createdAt).toLowerCase()}
+                      {t('Requested {when}', { when: formatWhen(ride.createdAt).toLowerCase() })}
                     </AppText>
-                    {rideTypeLabel(ride) ? <RideTypeBadge ride={ride} style={{ marginTop: 6 }} /> : null}
                   </View>
                   <View style={{ alignItems: 'flex-end' }}>
                     <AppText size={22} weight="extra">
@@ -125,26 +133,54 @@ export default function RequestsScreen() {
                   </View>
                 </View>
 
-                {away ? (
-                  <View
-                    style={{
-                      alignSelf: 'flex-start',
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      gap: 5,
-                      marginTop: 12,
-                      backgroundColor: colors.mint,
-                      borderRadius: 999,
-                      paddingHorizontal: 10,
-                      paddingVertical: 4,
-                    }}
-                  >
-                    <Ionicons name="navigate" size={12} color={colors.greenDark} />
-                    <AppText size={12} weight="bold" color={colors.greenDark}>
-                      Pickup {away}
-                    </AppText>
+                {ride.rideType ? (
+                  <View style={{ marginTop: 12 }}>
+                    <PassengerCountBanner ride={ride} compact />
                   </View>
                 ) : null}
+
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 12 }}>
+                  {away ? (
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 5,
+                        backgroundColor: colors.mint,
+                        borderRadius: 999,
+                        paddingHorizontal: 10,
+                        paddingVertical: 4,
+                      }}
+                    >
+                      <Ionicons name="navigate" size={12} color={colors.greenDark} />
+                      <AppText size={12} weight="bold" color={colors.greenDark}>
+                        {t('Pickup {d}', { d: t('{d} away', { d: away }) })}
+                      </AppText>
+                    </View>
+                  ) : null}
+                  {onTrip ? (
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 5,
+                        backgroundColor: fit.onRoute ? colors.mint : colors.goldSoft,
+                        borderRadius: 999,
+                        paddingHorizontal: 10,
+                        paddingVertical: 4,
+                      }}
+                    >
+                      <Ionicons
+                        name={fit.onRoute ? 'checkmark-circle' : 'git-branch-outline'}
+                        size={12}
+                        color={fit.onRoute ? colors.greenDark : colors.goldDark}
+                      />
+                      <AppText size={12} weight="bold" color={fit.onRoute ? colors.greenDark : colors.goldDark}>
+                        {fit.onRoute ? 'On your route' : 'Off your route'}
+                      </AppText>
+                    </View>
+                  ) : null}
+                </View>
 
                 <View style={{ flexDirection: 'row', gap: 12, marginTop: 14 }}>
                   <View style={{ alignItems: 'center', paddingTop: 6 }}>
@@ -177,7 +213,7 @@ export default function RequestsScreen() {
                 </View>
 
                 <AppText size={13} color={colors.muted} style={{ marginTop: 12, marginBottom: 14 }}>
-                  Trip: {ride.distanceKm.toFixed(1)} km · about {ride.minutes} min
+                  {t('Trip: {km} km · about {n} min', { km: ride.distanceKm.toFixed(1), n: ride.minutes })}
                 </AppText>
                 <View style={{ flexDirection: 'row', gap: 10 }}>
                   <View style={{ flex: 1 }}>

@@ -5,6 +5,7 @@ import { Pressable, RefreshControl, ScrollView, Switch, View } from 'react-nativ
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { firstName, greeting, inr, statusMeta, VEHICLE_SEATS } from '../../../src/data';
+import { useLang } from '../../../src/i18n';
 import { PartnerStatusCard, usePartnerApplication } from '../../../src/partner-status';
 import { useProfilePhoto } from '../../../src/profile-photo';
 import { RealMap } from '../../../src/real-map';
@@ -17,6 +18,7 @@ import { LocationBanner } from '../../../src/location-banner';
 export default function DriverHome() {
   const router = useRouter();
   const { user, online, setOnline, driverRides, activeDriverRides, capacity, incoming, refreshRides } = useStore();
+  const { t } = useLang();
   const [refreshing, setRefreshing] = useState(false);
   const [message, setMessage] = useState('');
   const {
@@ -85,10 +87,10 @@ export default function DriverHome() {
           <View style={{ flex: 1 }}>
             <AppText color={colors.muted}>{greeting()}</AppText>
             <AppText size={30} weight="extra" style={{ letterSpacing: -0.6 }} numberOfLines={1}>
-              {firstName(user.name)}
+              {[firstName(user.name)]}
             </AppText>
             <AppText size={13} color={colors.inkSoft} style={{ marginTop: 4 }}>
-              {user.vehicleNumber ?? 'Vehicle pending'} · {user.vehicleModel ?? 'E-Rickshaw'}
+              {user.vehicleNumber ?? t('Vehicle pending')} · {user.vehicleModel ?? t('E-Rickshaw')}
             </AppText>
           </View>
         </View>
@@ -102,12 +104,12 @@ export default function DriverHome() {
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 3 }}>
                 <Ionicons name="location" size={13} color={colors.gold} />
                 <AppText size={13} color="rgba(255,255,255,0.75)" numberOfLines={1} style={{ flex: 1 }}>
-                  {currentLocation ? `${currentLocation.name}, ${currentLocation.area}` : 'Finding your location…'}
+                  {currentLocation ? `${currentLocation.name}, ${currentLocation.area}` : t('Finding your location…')}
                 </AppText>
               </View>
             </View>
             <Switch
-              accessibilityLabel={online ? 'Go offline' : 'Go online'}
+              accessibilityLabel={t(online ? 'Go offline' : 'Go online')}
               value={online}
               onValueChange={setOnline}
               disabled={!user.verified}
@@ -162,11 +164,11 @@ export default function DriverHome() {
         {activeDriverRides.length > 0 ? (
           <View style={{ marginTop: 16, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
             <AppText size={12} weight="bold" color={colors.green}>
-              {activeDriverRides.length > 1 ? `CURRENT TRIPS (${activeDriverRides.length})` : 'CURRENT TRIP'}
+              {activeDriverRides.length > 1 ? t('CURRENT TRIPS ({n})', { n: activeDriverRides.length }) : t('CURRENT TRIP')}
             </AppText>
             {!capacity.locked ? (
               <AppText size={12} weight="bold" color={colors.inkSoft}>
-                {capacity.seatsUsed}/{VEHICLE_SEATS} seats filled
+                {t('{a}/{b} seats filled', { a: capacity.seatsUsed, b: VEHICLE_SEATS })}
               </AppText>
             ) : null}
           </View>
@@ -194,10 +196,10 @@ export default function DriverHome() {
               <RideTypeBadge ride={ride} />
             </View>
             <AppText size={13} color={colors.muted}>
-              {ride.pickup} to {ride.drop}
+              {t('{a} to {b}', { a: ride.pickup, b: ride.drop })}
             </AppText>
             <AppText size={13} weight="semibold" style={{ marginTop: 6 }}>
-              {statusMeta[ride.status].label} · {inr(ride.fare)}
+              {t(statusMeta[ride.status].label)} · {inr(ride.fare)}
             </AppText>
           </Pressable>
         ))}
@@ -234,12 +236,20 @@ export default function DriverHome() {
             </View>
             <View style={{ flex: 1 }}>
               <AppText weight="extra" color={colors.greenDeep}>
-                {capacity.trips > 0 ? 'Sharing' : 'New ride'} {incoming.length === 1 ? 'request' : 'requests'}
+                {t(
+                  capacity.trips > 0
+                    ? incoming.length === 1
+                      ? 'Sharing request'
+                      : 'Sharing requests'
+                    : incoming.length === 1
+                      ? 'New ride request'
+                      : 'New ride requests',
+                )}
               </AppText>
               <AppText size={13} color={colors.greenDark}>
                 {capacity.trips > 0
-                  ? `${capacity.seatsFree} seat${capacity.seatsFree === 1 ? '' : 's'} free. Tap to pick up more passengers.`
-                  : 'Tap to see pickup, drop and fare.'}
+                  ? t('{n} seat(s) free. Tap to pick up more passengers.', { n: capacity.seatsFree })
+                  : t('Tap to see pickup, drop and fare.')}
               </AppText>
             </View>
             <Ionicons name="chevron-forward" size={20} color={colors.greenDeep} />

@@ -93,3 +93,28 @@ drop trigger if exists rides_driver_capacity on public.rides;
 create trigger rides_driver_capacity
   before insert or update of driver_id on public.rides
   for each row execute function public.rides_check_driver_capacity();
+
+-- How many other passengers (seats) share the e-rickshaw with this sharing ride right now.
+-- Only the ride's own passenger can ask, and only a count comes back: never names or phones.
+create or replace function public.ride_co_riders(p_ride_id uuid)
+returns integer
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select coalesce(sum(other.seats), 0)::integer
+    from public.rides mine
+    join public.rides other
+      on other.driver_id = mine.driver_id
+     and other.id <> mine.id
+     and other.status in ('accepted', 'arriving', 'ongoing')
+     and other.created_at > now() - interval '24 hours'
+   where mine.id = p_ride_id
+     and mine.passenger_id = auth.uid()
+     and mine.driver_id is not null
+     and mine.ride_type = 'sharing';
+$$;
+
+revoke all on function public.ride_co_riders(uuid) from public, anon;
+grant execute on function public.ride_co_riders(uuid) to authenticated;

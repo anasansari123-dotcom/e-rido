@@ -99,8 +99,12 @@ app.get('/health', (_req, res) => {
   });
 });
 
-// Delhi is the default search bias when the app has no GPS fix yet.
-const defaultCenter = { latitude: 28.6139, longitude: 77.209 };
+// Search bias when the app has no GPS fix yet: the service city from DEFAULT_SEARCH_LAT /
+// DEFAULT_SEARCH_LNG if set, otherwise none (results still stay inside India).
+const defaultCenter =
+  process.env.DEFAULT_SEARCH_LAT?.trim() && process.env.DEFAULT_SEARCH_LNG?.trim()
+    ? readLatLng(process.env.DEFAULT_SEARCH_LAT, process.env.DEFAULT_SEARCH_LNG)
+    : null;
 
 function readSession(value: unknown) {
   const session = cleanText(value);
@@ -140,7 +144,7 @@ app.get('/maps/places', requireUser, async (req: AuthedRequest, res) => {
         input: query,
         languageCode: 'en',
         includedRegionCodes: ['in'],
-        locationBias: { circle: { center, radius: 30000 } },
+        ...(center ? { locationBias: { circle: { center, radius: 30000 } } } : null),
         ...(session ? { sessionToken: session } : null),
       }),
     });
@@ -453,11 +457,12 @@ function fareFor(distanceKm: number) {
 }
 
 // Private and Sharing rides. Keep in sync with src/data.ts and backend/sql/ride-sharing.sql.
-//   sharing -> fareFor(distance) per seat; 1 or 2 seats per booking; up to 4 seats per e-rickshaw.
-//   private -> the whole e-rickshaw: fareFor(distance) x 4; the driver takes nobody else.
+//   sharing -> fareFor(distance) per seat; 1 to 4 seats per booking; up to 4 seats per e-rickshaw.
+//   private -> one passenger, the whole e-rickshaw: fareFor(distance) x 4; the driver takes
+//              nobody else. Always seats = 1.
 type RideType = 'private' | 'sharing';
 const VEHICLE_SEATS = 4;
-const MAX_SHARING_SEATS = 2;
+const MAX_SHARING_SEATS = 4;
 const PRIVATE_FARE_MULTIPLIER = 4;
 
 function readRideType(value: unknown): RideType {
@@ -924,7 +929,7 @@ app.get('/rides/:id/driver-location', requireUser, async (req: AuthedRequest, re
   const client = userClient(token);
   const { data: ride, error: rideError } = await client
     .from('rides')
-    .select('id, passenger_id, status, pickup_lat, pickup_lng, drop_lat, drop_lng')
+    .select('id, passenger_id, status, ride_type, pickup_lat, pickup_lng, drop_lat, drop_lng')
     .eq('id', id)
     .maybeSingle();
   if (rideError) {
@@ -942,7 +947,10 @@ app.get('/rides/:id/driver-location', requireUser, async (req: AuthedRequest, re
     return;
   }
 
-  const { data: rows, error } = await client.rpc('ride_driver_location', { p_ride_id: id });
+  const [{ data: rows, error }, coRiders] = await Promise.all([
+    client.rpc('ride_driver_location', { p_ride_id: id }),
+    readRideType(ride.ride_type) === 'sharing' ? countCoRiders(client, id) : Promise.resolve(null),
+  ]);
   if (error) {
     console.warn(`ride_driver_location failed: ${error.code ?? ''} ${error.message}`);
     res.status(503).json({ error: 'Live location is not available right now.' });
@@ -953,7 +961,7 @@ app.get('/rides/:id/driver-location', requireUser, async (req: AuthedRequest, re
     | null;
   if (!fix) {
     // Driver app closed / no GPS in the last 2 minutes.
-    res.json({ tracking: { status, driver: null } });
+    res.json({ tracking: { status, driver: null, coRiders } });
     return;
   }
 
@@ -1003,8 +1011,82 @@ app.get('/rides/:id/driver-location', requireUser, async (req: AuthedRequest, re
       minutes,
       polyline,
       source: snapshot?.route ? 'route' : 'estimate',
+      coRiders,
     },
   });
+});
+
+// Seats taken by other passengers in the same e-rickshaw (sharing rides only). Null if the
+// ride_co_riders function from backend/sql/ride-sharing.sql is not installed yet.
+async function countCoRiders(client: SupabaseClient, rideId: string): Promise<number | null> {
+  try {
+    const { data, error } = await client.rpc('ride_co_riders', { p_ride_id: rideId });
+    if (error) return null;
+    const count = Number(data);
+    return Number.isFinite(count) ? count : null;
+  } catch {
+    return null;
+  }
+}
+
+// Passenger switches a booking between Sharing and Private while it still waits for a driver
+// (e.g. no sharing e-rickshaw is coming, or they want to save money). The fare is re-priced here.
+app.post('/rides/:id/ride-type', requireUser, async (req: AuthedRequest, res) => {
+  const user = req.authUser;
+  const token = req.accessToken;
+  const id = req.params.id;
+  if (!user || !token || typeof id !== 'string' || !/^[0-9a-f-]{36}$/i.test(id)) {
+    res.status(400).json({ error: 'Ride not found.' });
+    return;
+  }
+  if (isDriver(user)) {
+    res.status(403).json({ error: 'You are not authorized.' });
+    return;
+  }
+  const rideType = readRideType(req.body?.rideType);
+  const seats = readSeats(req.body?.seats, rideType);
+  const client = userClient(token);
+  const { data: current, error: readError } = await client
+    .from('rides')
+    .select('id, distance_km, status')
+    .eq('id', id)
+    .eq('passenger_id', user.id)
+    .maybeSingle();
+  if (readError) {
+    res.status(503).json({ error: tableSaveError('rides', readError.message, readError.code) });
+    return;
+  }
+  if (!current) {
+    res.status(404).json({ error: 'Ride not found.' });
+    return;
+  }
+  if (current.status !== 'requested') {
+    res.status(409).json({ error: 'A driver has already accepted this ride, so the ride type cannot change now.' });
+    return;
+  }
+  const { data, error } = await client
+    .from('rides')
+    .update({
+      ride_type: rideType,
+      seats,
+      fare: priceFor(Number(current.distance_km), rideType, seats),
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', id)
+    .eq('passenger_id', user.id)
+    .eq('status', 'requested')
+    .is('driver_id', null)
+    .select(rideColumns)
+    .maybeSingle();
+  if (error) {
+    res.status(503).json({ error: tableSaveError('rides', error.message, error.code) });
+    return;
+  }
+  if (!data) {
+    res.status(409).json({ error: 'A driver has just accepted this ride, so the ride type cannot change now.' });
+    return;
+  }
+  res.json({ ride: toRide(data, true) });
 });
 
 app.get('/rides/:id', requireUser, async (req: AuthedRequest, res) => {

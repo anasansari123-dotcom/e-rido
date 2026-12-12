@@ -15,6 +15,7 @@ import {
   PRIVATE_FARE_MULTIPLIER,
   quoteBetween,
 } from '../../../src/data';
+import { useLang } from '../../../src/i18n';
 import { RealMap } from '../../../src/real-map';
 import { useStore } from '../../../src/store';
 import { colors, shadow } from '../../../src/theme';
@@ -26,14 +27,6 @@ import { getNearbyPlaces, type NearbyPlace } from '../../../utils/api';
 
 type Icon = keyof typeof Ionicons.glyphMap;
 type Point = { lat: number; lng: number };
-
-// Used only when GPS is not available yet (the app's default city).
-const delhiPopular: { id: string; label: string; icon: Icon }[] = [
-  { id: 'rajiv', label: 'Rajiv Chowk', icon: 'train-outline' },
-  { id: 'cp', label: 'CP', icon: 'business-outline' },
-  { id: 'khan', label: 'Khan Market', icon: 'basket-outline' },
-  { id: 'aiims', label: 'AIIMS', icon: 'medkit-outline' },
-];
 
 const kindIcons: Record<string, Icon> = {
   train_station: 'train-outline',
@@ -112,6 +105,7 @@ function useNearbyPlaces(here: Point | null) {
 export default function PassengerHome() {
   const router = useRouter();
   const { user, activePassengerRide, passengerRides, refreshRides } = useStore();
+  const { t } = useLang();
   const [refreshing, setRefreshing] = useState(false);
   const [message, setMessage] = useState('');
   const {
@@ -174,10 +168,10 @@ export default function PassengerHome() {
         </View>
 
         <AppText color={colors.muted} style={{ marginTop: 22 }}>
-          {greeting()},
+          {`${greeting()},`}
         </AppText>
         <AppText size={30} weight="extra" style={{ letterSpacing: -0.6 }}>
-          {firstName(user.name)}
+          {[firstName(user.name)]}
         </AppText>
 
         {activePassengerRide ? (
@@ -238,7 +232,7 @@ export default function PassengerHome() {
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 12, marginLeft: 2 }}>
             <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: colors.gold }} />
             <AppText size={12} weight="semibold" color="rgba(255,255,255,0.8)" numberOfLines={1} style={{ flex: 1 }}>
-              {currentLocation ? `Pickup: ${currentLocation.name}` : 'Finding your location…'}
+              {currentLocation ? t('Pickup: {place}', { place: currentLocation.name }) : t('Finding your location…')}
             </AppText>
           </View>
           <View
@@ -350,8 +344,8 @@ export default function PassengerHome() {
                     </AppText>
                     <AppText size={12} color={colors.muted} numberOfLines={1}>
                       {here
-                        ? `${distanceLabel(here, { lat: ride.dropLat as number, lng: ride.dropLng as number })} away · ${ride.dropArea || 'Previous drop'}`
-                        : `${ride.dropArea || 'Previous drop'} · ${formatWhen(ride.createdAt)}`}
+                        ? t('{distance} away · {area}', { distance: distanceLabel(here, { lat: ride.dropLat as number, lng: ride.dropLng as number }), area: ride.dropArea || t('Previous drop') })
+                        : `${ride.dropArea || t('Previous drop')} · ${formatWhen(ride.createdAt)}`}
                     </AppText>
                   </View>
                   {here ? (
@@ -370,7 +364,7 @@ export default function PassengerHome() {
           nearby.loading || nearbyPopular.length > 0 ? (
             <>
               <SectionLabel style={{ marginTop: 24 }}>
-                {city ? `POPULAR NEAR YOU · ${city.toUpperCase()}` : 'POPULAR NEAR YOU'}
+                {city ? t('POPULAR NEAR YOU · {city}', { city: city.toUpperCase() }) : t('POPULAR NEAR YOU')}
               </SectionLabel>
               {nearby.loading ? (
                 <AppText size={13} color={colors.muted}>
@@ -439,40 +433,27 @@ export default function PassengerHome() {
               )}
             </>
           ) : null
-        ) : (
-          <>
-        <SectionLabel style={{ marginTop: 24 }}>POPULAR IN DELHI</SectionLabel>
-        <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-          {delhiPopular.map((item) => (
-            <Pressable
-              key={item.id}
-              accessibilityRole="button"
-              accessibilityLabel={`Ride to ${item.label}`}
-              onPress={() => router.push({ pathname: '/passenger/book', params: { drop: item.id } })}
-              style={({ pressed }) => ({ width: 76, alignItems: 'center', opacity: pressed ? 0.7 : 1 })}
-            >
-              <View
-                style={{
-                  width: 58,
-                  height: 58,
-                  borderRadius: 20,
-                  backgroundColor: colors.white,
-                  borderWidth: 1,
-                  borderColor: colors.line,
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                }}
-              >
-                <Ionicons name={item.icon} size={22} color={colors.green} />
-              </View>
-              <AppText size={12} weight="semibold" center numberOfLines={1} style={{ marginTop: 8 }}>
-                {item.label}
-              </AppText>
-            </Pressable>
-          ))}
-        </View>
-          </>
-        )}
+        ) : !locating ? (
+          // No GPS yet: no city is assumed. Popular places appear once the location is known.
+          <View
+            style={{
+              marginTop: 24,
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 10,
+              backgroundColor: colors.white,
+              borderRadius: 18,
+              borderWidth: 1,
+              borderColor: colors.line,
+              padding: 14,
+            }}
+          >
+            <Ionicons name="location-outline" size={20} color={colors.green} />
+            <AppText size={13} color={colors.inkSoft} style={{ flex: 1 }}>
+              Turn on location to see popular places near you.
+            </AppText>
+          </View>
+        ) : null}
 
         <View style={{ marginTop: 24, backgroundColor: colors.greenDeep, borderRadius: 20, padding: 18 }}>
           <AppText size={12} weight="bold" color={colors.gold} style={{ letterSpacing: 0.8 }}>
@@ -487,9 +468,15 @@ export default function PassengerHome() {
               ['pricetag-outline', 'Fare locked at booking, no surge'],
               [
                 'cash-outline',
-                `Sharing seat: ${inr(fareSlabs.shortFare)} up to ${fareSlabs.shortKm} km · ${inr(fareSlabs.midFare)} up to ${fareSlabs.midKm} km · +${inr(fareSlabs.extraPerKm)}/km after`,
+                t('Sharing seat: {a} up to {akm} km · {b} up to {bkm} km · +{c}/km after', {
+                  a: inr(fareSlabs.shortFare),
+                  akm: fareSlabs.shortKm,
+                  b: inr(fareSlabs.midFare),
+                  bkm: fareSlabs.midKm,
+                  c: inr(fareSlabs.extraPerKm),
+                }),
               ],
-              ['person-outline', `Private ride: whole e-rickshaw for ${PRIVATE_FARE_MULTIPLIER}× the seat fare`],
+              ['person-outline', t('Private ride: whole e-rickshaw for {n}× the seat fare', { n: PRIVATE_FARE_MULTIPLIER })],
               ['shield-checkmark-outline', 'OTP check before every ride'],
             ].map(([icon, text]) => (
               <View key={text} style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>

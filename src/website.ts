@@ -5,6 +5,11 @@ const WEBSITE_URL = (process.env.EXPO_PUBLIC_WEBSITE_URL || 'https://www.mtuk.in
 
 export const PARTNER_URL = WEBSITE_URL ? `${WEBSITE_URL}/partner` : '';
 
+// Public live-tracking page for a shared trip (see the admin site's /track/[token] page).
+export function trackUrl(token: string) {
+  return WEBSITE_URL ? `${WEBSITE_URL}/track/${token}` : '';
+}
+
 export async function openBecomePartner() {
   if (!PARTNER_URL) {
     Alert.alert('Not available', 'The partner sign-up link is not set up yet. Please try again later.');

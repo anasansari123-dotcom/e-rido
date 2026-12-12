@@ -36,12 +36,13 @@ function mapsUnavailableMessage() {
 }
 
 function regionFor(points: MapPoint[]): Region {
+  // No GPS or stops yet: show all of India (not one city); the map zooms in once a point arrives.
   if (points.length === 0) {
     return {
-      latitude: 28.6139,
-      longitude: 77.209,
-      latitudeDelta: 0.09,
-      longitudeDelta: 0.09,
+      latitude: 22.5,
+      longitude: 79,
+      latitudeDelta: 24,
+      longitudeDelta: 24,
     };
   }
   const latitudes = points.map((point) => point.latitude);

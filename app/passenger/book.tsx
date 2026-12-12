@@ -1,9 +1,11 @@
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, TextInput, View } from 'react-native';
 
-import { firstParam, inr, MAX_SHARING_SEATS, places, quoteBetween, rideFare } from '../../src/data';
+import { firstParam, inr, MAX_SHARING_SEATS, quoteBetween, rideFare } from '../../src/data';
+import { tr, useLang } from '../../src/i18n';
 import { decodePolyline } from '../../src/polyline';
 import { RealMap } from '../../src/real-map';
 import { useStore } from '../../src/store';
@@ -21,7 +23,8 @@ import {
   type RouteQuote,
 } from '../../utils/api';
 
-const connaught = places.find((place) => place.id === 'cp') ?? places[0];
+// The passenger's last ride type, so a daily commuter does not have to pick it every time.
+const RIDE_CHOICE_KEY = 'eride.rideChoice';
 
 type Choice = Place | PlaceSuggestion;
 
@@ -29,16 +32,13 @@ function isSuggestion(choice: Choice): choice is PlaceSuggestion {
   return 'placeId' in choice;
 }
 
-// A drop passed in from the home screen: a known Delhi place id, or a previous ride's drop ("Ride again").
+// A drop passed in from the home screen: a popular place nearby or a previous ride's drop ("Ride again").
 function presetDrop(params: {
-  drop?: string | string[];
   dropName?: string | string[];
   dropArea?: string | string[];
   dropLat?: string | string[];
   dropLng?: string | string[];
 }): Place | null {
-  const known = places.find((place) => place.id === firstParam(params.drop));
-  if (known) return known;
   const name = firstParam(params.dropName);
   const lat = Number(firstParam(params.dropLat));
   const lng = Number(firstParam(params.dropLng));
@@ -52,23 +52,24 @@ function routeKey(pickup: Place, drop: Place) {
 
 function currentPickupText(place: Place) {
   const detail = place.name === 'Current location' ? place.area : place.name;
-  return `Current location · ${detail}`;
+  return `${tr('Current location')} · ${detail}`;
 }
 
 export default function BookScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{
-    drop?: string;
     dropName?: string;
     dropArea?: string;
     dropLat?: string;
     dropLng?: string;
   }>();
   const { bookRide, activePassengerRide, passengerRides } = useStore();
+  const { t } = useLang();
   const preset = presetDrop(params);
-  const [pickup, setPickup] = useState<Place | null>(connaught);
+  // No default city: the pickup comes from GPS, or the passenger types it.
+  const [pickup, setPickup] = useState<Place | null>(null);
   const [drop, setDrop] = useState<Place | null>(preset);
-  const [pickupText, setPickupText] = useState(connaught.name);
+  const [pickupText, setPickupText] = useState('');
   const [dropText, setDropText] = useState(preset?.name ?? '');
   const [active, setActive] = useState<'pickup' | 'drop' | null>(preset ? null : 'drop');
   const [message, setMessage] = useState('');
@@ -85,6 +86,16 @@ export default function BookScreen() {
   const [pickupEdited, setPickupEdited] = useState(false);
   const [rideType, setRideType] = useState<RideType>('sharing');
   const [seats, setSeats] = useState(1);
+
+  useEffect(() => {
+    AsyncStorage.getItem(RIDE_CHOICE_KEY)
+      .then((raw) => {
+        const saved = raw ? (JSON.parse(raw) as { rideType?: unknown; seats?: unknown }) : null;
+        if (saved?.rideType === 'private' || saved?.rideType === 'sharing') setRideType(saved.rideType);
+        if (typeof saved?.seats === 'number') setSeats(Math.min(MAX_SHARING_SEATS, Math.max(1, saved.seats)));
+      })
+      .catch(() => {});
+  }, []);
   const {
     place: currentLocation,
     loading: locating,
@@ -93,9 +104,9 @@ export default function BookScreen() {
     locate,
   } = useCurrentLocation(true);
 
-  const { drop: dropParam, dropName, dropArea, dropLat, dropLng } = params;
+  const { dropName, dropArea, dropLat, dropLng } = params;
   useEffect(() => {
-    const match = presetDrop({ drop: dropParam, dropName, dropArea, dropLat, dropLng });
+    const match = presetDrop({ dropName, dropArea, dropLat, dropLng });
     if (!match) return;
     const timer = setTimeout(() => {
       setDrop(match);
@@ -103,7 +114,7 @@ export default function BookScreen() {
       setActive(null);
     }, 0);
     return () => clearTimeout(timer);
-  }, [dropParam, dropName, dropArea, dropLat, dropLng]);
+  }, [dropName, dropArea, dropLat, dropLng]);
 
   useEffect(() => {
     if (!currentLocation || pickupEdited) return;
@@ -128,6 +139,7 @@ export default function BookScreen() {
     ? (route.key === currentKey && route.quote?.fares?.private) || rideFare(quote.distanceKm, 'private')
     : 0;
   const maxSeats = (route.key === currentKey && route.quote?.seats?.maxSharing) || MAX_SHARING_SEATS;
+  // Sharing: 1-4 seats. Private: always one passenger.
   const bookedSeats = rideType === 'sharing' ? Math.min(seats, maxSeats) : 1;
   const total = rideType === 'private' ? privateFare : sharingSeatFare * bookedSeats;
   const routePath = useMemo(
@@ -202,8 +214,6 @@ export default function BookScreen() {
     !otherStop || Math.abs(place.lat - otherStop.lat) > 1e-5 || Math.abs(place.lng - otherStop.lng) > 1e-5;
 
   const recentMatches = active ? recent.filter((place) => matches(place) && notOther(place)).slice(0, query ? 3 : 4) : [];
-  // The built-in Delhi list only appears when the typed text matches it (it is not location-aware).
-  const localMatches = active && query ? places.filter((place) => matches(place) && notOther(place)) : [];
   const remoteSuggestions = placeSearch.query === query ? placeSearch.places : [];
   const searchFailed = placeSearch.query === query && placeSearch.failed;
   const sameName = (a: { name: string; area: string }, b: { name: string; area: string }) =>
@@ -213,23 +223,19 @@ export default function BookScreen() {
     ...remoteSuggestions
       .filter((remote) => !recentMatches.some((item) => sameName(item, remote)))
       .map((choice) => ({ choice, recent: false })),
-    ...localMatches
-      .filter((local) => !remoteSuggestions.some((remote) => sameName(remote, local)))
-      .filter((local) => !recentMatches.some((item) => sameName(item, local)))
-      .map((choice) => ({ choice, recent: false })),
   ].slice(0, 7);
 
   function updateStop(kind: 'pickup' | 'drop', text: string) {
     setActive(kind);
     setMessage('');
-    const match = places.find((place) => place.name.toLowerCase() === text.trim().toLowerCase());
+    // Typing clears the chosen place until a suggestion is picked.
     if (kind === 'pickup') {
       setPickupEdited(true);
       setPickupText(text);
-      setPickup(match ?? null);
+      setPickup(null);
     } else {
       setDropText(text);
-      setDrop(match ?? null);
+      setDrop(null);
     }
   }
 
@@ -302,6 +308,7 @@ export default function BookScreen() {
       setMessage(result.error);
       return;
     }
+    AsyncStorage.setItem(RIDE_CHOICE_KEY, JSON.stringify({ rideType, seats: bookedSeats })).catch(() => {});
     router.replace({ pathname: '/passenger/tracking', params: { id: result.ride.id } });
   }
 
@@ -320,23 +327,26 @@ export default function BookScreen() {
             <View style={{ flexDirection: 'row', gap: 10 }}>
               <RideTypeCard
                 icon="account-multiple"
-                title="Sharing"
-                price={`${inr(sharingSeatFare)}/seat`}
-                detail="Others may join on the way"
+                title={t('Sharing')}
+                price={t('{a}/seat', { a: inr(sharingSeatFare) })}
+                detail={t('Cheapest. Others going your way may join.')}
+                tag={privateFare > sharingSeatFare * bookedSeats ? t('Save {a}', { a: inr(privateFare - sharingSeatFare * bookedSeats) }) : undefined}
                 selected={rideType === 'sharing'}
                 onPress={() => setRideType('sharing')}
               />
               <RideTypeCard
                 icon="rickshaw"
-                title="Private"
+                title={t('Private')}
                 price={inr(privateFare)}
-                detail="Whole e-rickshaw, only you"
+                detail={t('Whole e-rickshaw just for you. No other passenger.')}
                 selected={rideType === 'private'}
                 onPress={() => setRideType('private')}
               />
             </View>
             {rideType === 'sharing' ? (
+            <View style={{ gap: 6 }}>
               <SeatPicker value={bookedSeats} max={maxSeats} onChange={setSeats} />
+            </View>
             ) : null}
             <AppText size={12} color={colors.muted}>
               {quoting
@@ -349,7 +359,7 @@ export default function BookScreen() {
               label={
                 submitting
                   ? 'Booking…'
-                  : `Book ${rideType === 'private' ? 'Private' : 'Sharing'} · ${inr(total)}`
+                  : t(rideType === 'private' ? 'Book Private · {a}' : 'Book Sharing · {a}', { a: inr(total) })
               }
               onPress={confirm}
               loading={submitting}
@@ -399,7 +409,7 @@ export default function BookScreen() {
         <StopInput
           kind="pickup"
           value={pickupText}
-          placeholder="Pickup location"
+          placeholder={t(locating && !pickupEdited && !pickup ? 'Finding your location…' : 'Pickup location')}
           active={active === 'pickup'}
           onFocus={() => setActive('pickup')}
           onChangeText={(text) => updateStop('pickup', text)}
@@ -443,7 +453,7 @@ export default function BookScreen() {
         <StopInput
           kind="drop"
           value={dropText}
-          placeholder="Where to?"
+          placeholder={t('Where to?')}
           active={active === 'drop'}
           onFocus={() => setActive('drop')}
           onChangeText={(text) => updateStop('drop', text)}
@@ -482,7 +492,7 @@ export default function BookScreen() {
       </Pressable>
       {pickup?.id === 'current-location' ? (
         <AppText size={12} color={colors.muted} style={{ marginTop: -4, marginBottom: 4, marginLeft: 4 }}>
-          GPS pickup: {pickup.name}, {pickup.area}
+          {t('GPS pickup: {place}, {area}', { place: pickup.name, area: pickup.area })}
         </AppText>
       ) : null}
 
@@ -506,6 +516,7 @@ function RideTypeCard({
   title,
   price,
   detail,
+  tag,
   selected,
   onPress,
 }: {
@@ -513,6 +524,7 @@ function RideTypeCard({
   title: string;
   price: string;
   detail: string;
+  tag?: string;
   selected: boolean;
   onPress: () => void;
 }) {
@@ -546,9 +558,25 @@ function RideTypeCard({
       <AppText size={18} weight="extra">
         {price}
       </AppText>
-      <AppText size={11} color={colors.muted} numberOfLines={2}>
+      <AppText size={11} color={colors.muted} numberOfLines={3}>
         {detail}
       </AppText>
+      {tag ? (
+        <View
+          style={{
+            alignSelf: 'flex-start',
+            marginTop: 6,
+            backgroundColor: colors.goldSoft,
+            borderRadius: 999,
+            paddingHorizontal: 8,
+            paddingVertical: 2,
+          }}
+        >
+          <AppText size={11} weight="bold" color={colors.goldDark}>
+            {tag}
+          </AppText>
+        </View>
+      ) : null}
     </Pressable>
   );
 }

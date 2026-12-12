@@ -14,7 +14,9 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { Platform, Text, useWindowDimensions, View } from 'react-native';
 
 import { roleAllowed } from '../src/app-variant';
+import { LanguageProvider } from '../src/i18n';
 import { IntroVideo } from '../src/intro-video';
+import { LanguageGate } from '../src/language-picker';
 import { usePushNotifications } from '../src/push-notifications';
 import { StoreProvider, useStore } from '../src/store';
 import { colors } from '../src/theme';
@@ -64,6 +66,7 @@ function RootNavigator({ fontsReady }: { fontsReady: boolean }) {
           <IntroVideo onFinished={() => setIntroDone(true)} waiting={introDone} />
         </View>
       ) : null}
+      <LanguageGate enabled={!booting} />
     </View>
   );
 }
@@ -91,11 +94,13 @@ export default function RootLayout() {
 
   return (
     <GestureHandlerRootView style={{ flex: 1, backgroundColor: Platform.OS === 'web' ? colors.navyDark : colors.paper }}>
-      <StoreProvider>
-        <Frame>
-          <RootNavigator fontsReady={fontsLoaded || Boolean(fontError)} />
-        </Frame>
-      </StoreProvider>
+      <LanguageProvider>
+        <StoreProvider>
+          <Frame>
+            <RootNavigator fontsReady={fontsLoaded || Boolean(fontError)} />
+          </Frame>
+        </StoreProvider>
+      </LanguageProvider>
     </GestureHandlerRootView>
   );
 }

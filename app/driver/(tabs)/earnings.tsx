@@ -2,12 +2,14 @@ import { useState } from 'react';
 import { Pressable, View } from 'react-native';
 
 import { inr } from '../../../src/data';
+import { dateLocale, useLang } from '../../../src/i18n';
 import { useStore } from '../../../src/store';
 import { colors } from '../../../src/theme';
 import { AppText, Banner, Page, RideRow } from '../../../src/ui';
 
 export default function EarningsScreen() {
   const { driverRides, refreshRides } = useStore();
+  const { t } = useLang();
   const [period, setPeriod] = useState<'today' | 'week'>('today');
   const [refreshing, setRefreshing] = useState(false);
   const [message, setMessage] = useState('');
@@ -19,6 +21,11 @@ export default function EarningsScreen() {
   const todayRides = completed.filter((ride) => new Date(ride.createdAt).toDateString() === new Date().toDateString());
   const shown = period === 'today' ? todayRides : weekRides;
   const total = shown.reduce((sum, ride) => sum + ride.fare, 0);
+  // Split by ride type; rides from before Private/Sharing are left out of both.
+  const byType = (['sharing', 'private'] as const).map((type) => {
+    const rides = shown.filter((ride) => ride.rideType === type);
+    return { type, trips: rides.length, amount: rides.reduce((sum, ride) => sum + ride.fare, 0) };
+  });
   const days = Array.from({ length: 7 }, (_, index) => {
     const date = new Date();
     date.setHours(0, 0, 0, 0);
@@ -27,7 +34,7 @@ export default function EarningsScreen() {
       .filter((ride) => new Date(ride.createdAt).toDateString() === date.toDateString())
       .reduce((sum, ride) => sum + ride.fare, 0);
     return {
-      label: date.toLocaleDateString('en-IN', { weekday: 'narrow' }),
+      label: date.toLocaleDateString(dateLocale(), { weekday: 'narrow' }),
       amount,
       today: index === 6,
     };
@@ -79,8 +86,28 @@ export default function EarningsScreen() {
           {inr(total)}
         </AppText>
         <AppText color="rgba(255,255,255,0.75)" style={{ marginTop: 4 }}>
-          {shown.length} {shown.length === 1 ? 'trip' : 'trips'}
+          {t(shown.length === 1 ? '{n} trip' : '{n} trips', { n: shown.length })}
         </AppText>
+        {byType.some((item) => item.trips > 0) ? (
+          <View style={{ flexDirection: 'row', gap: 10, marginTop: 14 }}>
+            {byType.map((item) => (
+              <View
+                key={item.type}
+                style={{ flex: 1, backgroundColor: 'rgba(255,255,255,0.1)', borderRadius: 14, padding: 10 }}
+              >
+                <AppText size={12} color="rgba(255,255,255,0.72)">
+                  {item.type === 'sharing' ? 'Sharing' : 'Private'}
+                </AppText>
+                <AppText size={18} weight="extra" color="#FFFFFF">
+                  {inr(item.amount)}
+                </AppText>
+                <AppText size={12} color="rgba(255,255,255,0.72)">
+                  {t(item.trips === 1 ? '{n} trip' : '{n} trips', { n: item.trips })}
+                </AppText>
+              </View>
+            ))}
+          </View>
+        ) : null}
       </View>
 
       {period === 'week' ? (

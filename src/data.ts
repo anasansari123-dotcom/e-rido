@@ -1,18 +1,6 @@
+import { dateLocale, tr } from './i18n';
 import { colors } from './theme';
 import type { Place, Ride, RideStatus, RideType } from './types';
-
-export const places: Place[] = [
-  { id: 'cp', name: 'Connaught Place', area: 'Central Delhi', lat: 28.6315, lng: 77.2167 },
-  { id: 'india-gate', name: 'India Gate', area: 'Central Delhi', lat: 28.6129, lng: 77.2295 },
-  { id: 'rajiv', name: 'Rajiv Chowk Metro', area: 'Connaught Place', lat: 28.6328, lng: 77.2197 },
-  { id: 'karol', name: 'Karol Bagh', area: 'West Delhi', lat: 28.6517, lng: 77.1907 },
-  { id: 'chandni', name: 'Chandni Chowk', area: 'Old Delhi', lat: 28.6506, lng: 77.2303 },
-  { id: 'khan', name: 'Khan Market', area: 'Central Delhi', lat: 28.6002, lng: 77.2269 },
-  { id: 'nehru', name: 'Nehru Place', area: 'South Delhi', lat: 28.5494, lng: 77.2501 },
-  { id: 'aiims', name: 'AIIMS', area: 'South Delhi', lat: 28.5672, lng: 77.21 },
-  { id: 'lajpat', name: 'Lajpat Nagar', area: 'South Delhi', lat: 28.5677, lng: 77.2433 },
-  { id: 'sarojini', name: 'Sarojini Nagar', area: 'South Delhi', lat: 28.5742, lng: 77.1954 },
-];
 
 export const rideSteps: { status: RideStatus; title: string; body: string }[] = [
   { status: 'requested', title: 'Request sent', body: 'Looking for a nearby e-rickshaw.' },
@@ -84,9 +72,9 @@ export function inr(value: number) {
 
 export function greeting(date = new Date()) {
   const hour = date.getHours();
-  if (hour < 12) return 'Good morning';
-  if (hour < 17) return 'Good afternoon';
-  return 'Good evening';
+  if (hour < 12) return tr('Good morning');
+  if (hour < 17) return tr('Good afternoon');
+  return tr('Good evening');
 }
 
 export function firstName(name: string) {
@@ -109,16 +97,16 @@ export function firstParam(value?: string | string[]) {
 export function formatWhen(iso: string) {
   const date = new Date(iso);
   const diff = Date.now() - date.getTime();
-  if (diff >= 0 && diff < 60_000) return 'Just now';
-  if (diff >= 0 && diff < 3_600_000) return `${Math.floor(diff / 60_000)} min ago`;
+  if (diff >= 0 && diff < 60_000) return tr('Just now');
+  if (diff >= 0 && diff < 3_600_000) return tr('{n} min ago', { n: Math.floor(diff / 60_000) });
 
-  const time = date.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' });
+  const time = date.toLocaleTimeString(dateLocale(), { hour: 'numeric', minute: '2-digit' });
   const today = new Date();
-  if (date.toDateString() === today.toDateString()) return `Today, ${time}`;
+  if (date.toDateString() === today.toDateString()) return tr('Today, {time}', { time });
   const yesterday = new Date();
   yesterday.setDate(today.getDate() - 1);
-  if (date.toDateString() === yesterday.toDateString()) return `Yesterday, ${time}`;
-  return `${date.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}, ${time}`;
+  if (date.toDateString() === yesterday.toDateString()) return tr('Yesterday, {time}', { time });
+  return `${date.toLocaleDateString(dateLocale(), { day: 'numeric', month: 'short' })}, ${time}`;
 }
 
 // Straight-line distance in km between two coordinates.
@@ -151,7 +139,8 @@ export function fareForDistance(distanceKm: number) {
 // Private and Sharing rides. Same rules as the backend (fareFor / priceFor / capacityProblem in
 // backend/src/index.ts) and the rides_driver_capacity trigger in backend/sql/ride-sharing.sql.
 export const VEHICLE_SEATS = 4;
-export const MAX_SHARING_SEATS = 2;
+// Sharing: 1-4 seats per booking. Private: always one passenger (the whole e-rickshaw).
+export const MAX_SHARING_SEATS = 4;
 export const PRIVATE_FARE_MULTIPLIER = 4;
 
 export function rideFare(distanceKm: number, rideType: RideType, seats = 1) {
@@ -163,12 +152,17 @@ export function isSharingRide(ride: Pick<Ride, 'rideType'>) {
   return ride.rideType === 'sharing';
 }
 
+// How many passengers a booking is for: the seats of a sharing ride, always 1 for private.
+export function passengerCount(ride: Pick<Ride, 'rideType' | 'seats'>) {
+  return ride.rideType === 'sharing' ? Math.max(1, ride.seats ?? 1) : 1;
+}
+
 // "Private" / "Sharing · 2 seats". Empty for rides from before ride types existed.
 export function rideTypeLabel(ride: Pick<Ride, 'rideType' | 'seats'>) {
-  if (ride.rideType === 'private') return 'Private';
+  if (ride.rideType === 'private') return tr('Private');
   if (ride.rideType === 'sharing') {
     const seats = ride.seats ?? 1;
-    return `Sharing · ${seats} seat${seats === 1 ? '' : 's'}`;
+    return tr(seats === 1 ? 'Sharing · {n} seat' : 'Sharing · {n} seats', { n: seats });
   }
   return '';
 }
@@ -204,6 +198,71 @@ export function canDriverAccept(ride: Pick<Ride, 'rideType' | 'seats'>, activeRi
   if (activeRides.length === 0) return true;
   const capacity = driverCapacity(activeRides);
   return !capacity.locked && isSharingRide(ride) && seatsTaken(ride) <= capacity.seatsFree;
+}
+
+// ---- Sharing: route match and stop order --------------------------------------------------
+
+type Point = { lat: number; lng: number };
+
+// Compass bearing in degrees (0 = north) from a to b.
+function bearing(a: Point, b: Point) {
+  const toRad = (value: number) => (value * Math.PI) / 180;
+  const y = Math.sin(toRad(b.lng - a.lng)) * Math.cos(toRad(b.lat));
+  const x =
+    Math.cos(toRad(a.lat)) * Math.sin(toRad(b.lat)) -
+    Math.sin(toRad(a.lat)) * Math.cos(toRad(b.lat)) * Math.cos(toRad(b.lng - a.lng));
+  return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
+}
+
+function angleBetween(a: number, b: number) {
+  const diff = Math.abs(a - b) % 360;
+  return diff > 180 ? 360 - diff : diff;
+}
+
+function pickupPoint(ride: Ride): Point | null {
+  return ride.pickupLat !== undefined && ride.pickupLng !== undefined ? { lat: ride.pickupLat, lng: ride.pickupLng } : null;
+}
+
+function dropPoint(ride: Ride): Point | null {
+  return ride.dropLat !== undefined && ride.dropLng !== undefined ? { lat: ride.dropLat, lng: ride.dropLng } : null;
+}
+
+// A sharing request is "on the route" when its pickup is close to the e-rickshaw and it goes the
+// same way as the passengers already on board. Off-route requests are still listed, but they do
+// not ring the alarm in the middle of a trip.
+export const SHARING_PICKUP_KM = 2;
+const SHARING_MAX_ANGLE = 60;
+
+export type RouteFit = { onRoute: boolean; pickupKm: number | null };
+
+export function sharingRouteFit(request: Ride, activeRides: Ride[], here: Point | null): RouteFit {
+  const pickup = pickupPoint(request);
+  const pickupKm = here && pickup ? kmBetween(here, pickup) : null;
+  if (activeRides.length === 0) return { onRoute: true, pickupKm };
+  const drop = dropPoint(request);
+  if (!pickup || !drop || !here) return { onRoute: false, pickupKm };
+  // Where the trip is heading: the farthest drop of the passengers already accepted.
+  const drops = activeRides.map(dropPoint).filter((point): point is Point => point !== null);
+  if (drops.length === 0) return { onRoute: pickupKm !== null && pickupKm <= SHARING_PICKUP_KM, pickupKm };
+  const farthest = drops.reduce((best, point) => (kmBetween(here, point) > kmBetween(here, best) ? point : best));
+  const sameWay = angleBetween(bearing(here, farthest), bearing(pickup, drop)) <= SHARING_MAX_ANGLE;
+  return { onRoute: pickupKm !== null && pickupKm <= SHARING_PICKUP_KM && sameWay, pickupKm };
+}
+
+export type TripStop = { ride: Ride; kind: 'pickup' | 'drop'; name: string; km: number | null };
+
+// The driver's open stops (pick up the ones not yet on board, drop the ones riding), nearest first.
+export function nextStops(activeRides: Ride[], here: Point | null): TripStop[] {
+  const stops: TripStop[] = activeRides.map((ride) => {
+    const kind = ride.status === 'ongoing' ? 'drop' : 'pickup';
+    const point = kind === 'drop' ? dropPoint(ride) : pickupPoint(ride);
+    return { ride, kind, name: kind === 'drop' ? ride.drop : ride.pickup, km: here && point ? kmBetween(here, point) : null };
+  });
+  return stops.sort((a, b) => (a.km ?? Number.MAX_VALUE) - (b.km ?? Number.MAX_VALUE));
+}
+
+export function distanceLabel(km: number) {
+  return km < 1 ? `${Math.max(50, Math.round((km * 1000) / 50) * 50)} m` : `${km.toFixed(1)} km`;
 }
 
 export function passengerHeadline(status: RideStatus) {

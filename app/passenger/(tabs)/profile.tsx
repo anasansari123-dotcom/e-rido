@@ -1,6 +1,8 @@
 import { View } from 'react-native';
 
 import { formatPhone } from '../../../src/data';
+import { LanguageCard } from '../../../src/language-picker';
+import { EmergencyContactCard } from '../../../src/safety';
 import { useStore } from '../../../src/store';
 import { colors } from '../../../src/theme';
 import { AboutLink, AppText, Avatar, KeyValue, Page, SessionActions, Surface } from '../../../src/ui';
@@ -14,7 +16,7 @@ export default function PassengerProfile() {
       <View style={{ alignItems: 'center', marginBottom: 18 }}>
         <Avatar name={user.name} size={72} />
         <AppText size={24} weight="extra" style={{ marginTop: 12 }}>
-          {user.name}
+          {[user.name]}
         </AppText>
         <View style={{ marginTop: 8, backgroundColor: colors.mint, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 4 }}>
           <AppText size={12} weight="bold" color={colors.greenDark}>
@@ -29,6 +31,8 @@ export default function PassengerProfile() {
         <KeyValue label="Payment" value="Cash" />
       </Surface>
 
+      <EmergencyContactCard />
+      <LanguageCard />
       <AboutLink />
       <SessionActions onLogout={logout} />
     </Page>

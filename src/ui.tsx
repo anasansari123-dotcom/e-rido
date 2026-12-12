@@ -24,6 +24,7 @@ import {
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { formatWhen, initials, inr, rideTypeLabel, statusMeta } from './data';
+import { useLang } from './i18n';
 import { colors, font, shadow } from './theme';
 import type { Ride, RideStatus } from './types';
 
@@ -46,6 +47,8 @@ export function AppText({
   numberOfLines?: number;
   center?: boolean;
 }) {
+  // Plain text is translated by its English wording (see src/i18n.tsx).
+  const { t } = useLang();
   return (
     <Text
       numberOfLines={numberOfLines}
@@ -61,7 +64,7 @@ export function AppText({
         style,
       ]}
     >
-      {children}
+      {typeof children === 'string' ? t(children) : children}
     </Text>
   );
 }
@@ -109,6 +112,7 @@ export function TabItem({
   color: ColorValue;
   focused: boolean;
 }) {
+  const { t } = useLang();
   return (
     <View style={{ minWidth: 76, height: 52, alignItems: 'center', justifyContent: 'center', gap: 2 }}>
       <Ionicons name={focused ? activeIcon : icon} color={color} size={22} />
@@ -117,7 +121,7 @@ export function TabItem({
         numberOfLines={1}
         style={{ fontFamily: font.semibold, fontSize: 11, lineHeight: 15, color, textAlign: 'center' }}
       >
-        {label}
+        {t(label)}
       </Text>
     </View>
   );
@@ -138,6 +142,7 @@ export function Button({
   loading?: boolean;
   icon?: React.ReactNode;
 }) {
+  const { t } = useLang();
   const palette = {
     primary: { bg: colors.navy, border: colors.navy, text: '#FFFFFF' },
     secondary: { bg: colors.white, border: colors.line, text: colors.ink },
@@ -166,7 +171,7 @@ export function Button({
         maxFontSizeMultiplier={1.2}
         style={{ fontFamily: font.bold, fontSize: 16, color: palette.text, lineHeight: 20 }}
       >
-        {label}
+        {t(label)}
       </Text>
     </Pressable>
   );
@@ -195,6 +200,7 @@ export function Field({
   prefix?: string;
   maxLength?: number;
 }) {
+  const { t } = useLang();
   const [concealed, setConcealed] = useState(Boolean(secure));
 
   return (
@@ -214,7 +220,7 @@ export function Field({
         <TextInput
           value={value}
           onChangeText={onChangeText}
-          placeholder={placeholder}
+          placeholder={placeholder ? t(placeholder) : placeholder}
           placeholderTextColor={colors.muted}
           secureTextEntry={concealed}
           keyboardType={keyboardType}
@@ -418,6 +424,7 @@ export function RideTypeBadge({
   ride: Pick<Ride, 'rideType' | 'seats'>;
   style?: StyleProp<ViewStyle>;
 }) {
+  useLang(); // re-render when the language changes (rideTypeLabel is translated)
   const label = rideTypeLabel(ride);
   if (!label) return null;
   const sharing = ride.rideType === 'sharing';
@@ -445,6 +452,56 @@ export function RideTypeBadge({
       <AppText size={11} weight="bold" color={sharing ? colors.greenDark : colors.navy}>
         {label}
       </AppText>
+    </View>
+  );
+}
+
+// Big block for the captain: how many passengers, and Private (navy) or Sharing (green).
+export function PassengerCountBanner({ ride, compact = false }: { ride: Pick<Ride, 'rideType' | 'seats'>; compact?: boolean }) {
+  const { t } = useLang();
+  if (!ride.rideType) return null;
+  const sharing = ride.rideType === 'sharing';
+  // A private ride is always one passenger.
+  const count = sharing ? Math.max(1, ride.seats ?? 1) : 1;
+  return (
+    <View
+      accessible
+      accessibilityLabel={`${t(count === 1 ? '{n} PASSENGER' : '{n} PASSENGERS', { n: count })}, ${t(sharing ? 'SHARING' : 'PRIVATE')}`}
+      style={{
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: compact ? 10 : 14,
+        backgroundColor: sharing ? colors.green : colors.navy,
+        borderRadius: compact ? 14 : 18,
+        paddingVertical: compact ? 8 : 12,
+        paddingHorizontal: compact ? 10 : 14,
+      }}
+    >
+      <View
+        style={{
+          width: compact ? 44 : 60,
+          height: compact ? 44 : 60,
+          borderRadius: compact ? 22 : 30,
+          backgroundColor: '#FFFFFF',
+          alignItems: 'center',
+          justifyContent: 'center',
+        }}
+      >
+        <AppText size={compact ? 24 : 34} weight="extra" color={sharing ? colors.greenDark : colors.navy}>
+          {[String(count)]}
+        </AppText>
+      </View>
+      <View style={{ flex: 1 }}>
+        <AppText size={compact ? 18 : 26} weight="extra" color="#FFFFFF" style={{ letterSpacing: 0.3 }}>
+          {t(count === 1 ? '{n} PASSENGER' : '{n} PASSENGERS', { n: count })}
+        </AppText>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2 }}>
+          <MaterialCommunityIcons name={sharing ? 'account-multiple' : 'account-lock'} size={compact ? 16 : 20} color="#FFFFFF" />
+          <AppText size={compact ? 14 : 18} weight="extra" color="#FFFFFF" style={{ letterSpacing: 1 }}>
+            {t(sharing ? 'SHARING' : 'PRIVATE')}
+          </AppText>
+        </View>
+      </View>
     </View>
   );
 }
@@ -561,6 +618,7 @@ export function RouteSummary({ ride }: { ride: Ride }) {
 }
 
 export function RideRow({ ride, onPress }: { ride: Ride; onPress?: () => void }) {
+  const { t } = useLang();
   return (
     <Pressable accessibilityRole={onPress ? 'button' : undefined} disabled={!onPress} onPress={onPress}>
       <Surface style={{ marginBottom: 10 }}>
@@ -570,7 +628,7 @@ export function RideRow({ ride, onPress }: { ride: Ride; onPress?: () => void })
               {ride.pickup}
             </AppText>
             <AppText size={13} color={colors.muted} numberOfLines={1}>
-              to {ride.drop}
+              {t('to {place}', { place: ride.drop })}
             </AppText>
           </View>
           <AppText weight="extra">{inr(ride.fare)}</AppText>

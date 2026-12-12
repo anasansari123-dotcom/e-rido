@@ -316,6 +316,8 @@ export type DriverTracking = {
   minutes?: number;
   polyline?: string;
   source?: 'route' | 'estimate';
+  // Sharing rides: seats taken by other passengers in the same e-rickshaw (null if unknown).
+  coRiders?: number | null;
 };
 
 // Passenger only: live driver position + distance/ETA to pickup (or to drop once riding).
@@ -334,6 +336,15 @@ export function advanceServerRide(id: string, otp?: string) {
     method: 'PATCH',
     auth: true,
     body: otp ? { otp } : {},
+  });
+}
+
+// Passenger only, while the ride still waits for a driver: Sharing <-> Private (server re-prices it).
+export function changeServerRideType(id: string, rideType: RideType, seats: number) {
+  return apiRequest<{ ride: BookedRide }>(`/rides/${encodeURIComponent(id)}/ride-type`, {
+    method: 'POST',
+    auth: true,
+    body: { rideType, seats },
   });
 }
 

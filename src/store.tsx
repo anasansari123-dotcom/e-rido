@@ -6,6 +6,7 @@ import {
   acceptOpenRide,
   advanceServerRide,
   cancelServerRide,
+  changeServerRideType,
   createRide,
   listMyRides,
   listOpenRides,
@@ -84,6 +85,7 @@ type StoreValue = {
   declineRide: (id: string) => void;
   advanceRide: (id: string, otp?: string) => Promise<Result>;
   cancelRide: (id: string, reason?: string) => Promise<Result>;
+  changeRideType: (id: string, rideType: RideType, seats: number) => Promise<Result>;
   refreshRides: () => Promise<Result>;
   setOnline: (value: boolean) => void;
 };
@@ -636,6 +638,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     return { ok: true };
   }, []);
 
+  const changeRideType = useCallback(async (id: string, rideType: RideType, seats: number): Promise<Result> => {
+    const result = await changeServerRideType(id, rideType, seats);
+    if (!result.ok) return { ok: false, error: result.error };
+    const ride = bookedToRide(result.data.ride);
+    setState((current) => ({ ...current, rides: mergeRides(current.rides, [ride]) }));
+    return { ok: true };
+  }, []);
+
   const refreshRides = useCallback(async (): Promise<Result> => {
     const session = stateRef.current.accounts.find((item) => item.id === stateRef.current.sessionId);
     if (!session) return { ok: false, error: 'Sign in required.' };
@@ -697,6 +707,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       declineRide,
       advanceRide,
       cancelRide,
+      changeRideType,
       refreshRides,
       setOnline,
     }),
@@ -709,6 +720,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       advanceRide,
       bookRide,
       cancelRide,
+      changeRideType,
       declineRide,
       driverRides,
       incoming,
