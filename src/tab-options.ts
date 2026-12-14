@@ -7,6 +7,8 @@ export function useTabOptions() {
   const insets = useSafeAreaInsets();
   return {
     headerShown: false,
+    // Short cross-fade + slide when switching tabs.
+    animation: 'shift' as const,
     tabBarActiveTintColor: colors.navy,
     tabBarActiveBackgroundColor: colors.blueSoft,
     tabBarInactiveTintColor: colors.muted,

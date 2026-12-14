@@ -45,6 +45,9 @@ export type Ride = {
   dropLat?: number;
   dropLng?: number;
   fare: number;
+  // First ride free: promo 'first_ride_free', fare 0, listFare = normal price MTUK pays the captain.
+  promo?: string;
+  listFare?: number;
   distanceKm: number;
   minutes: number;
   // Missing on rides cached by builds from before Private/Sharing.

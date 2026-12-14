@@ -60,7 +60,7 @@ function RootNavigator({ fontsReady }: { fontsReady: boolean }) {
   return (
     <View style={{ flex: 1 }}>
       <StatusBar style={booting || pathname === '/welcome' ? 'light' : 'dark'} />
-      <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.paper } }} />
+      <Stack screenOptions={{ headerShown: false, animation: 'fade', contentStyle: { backgroundColor: colors.paper } }} />
       {booting ? (
         <View style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 }}>
           <IntroVideo onFinished={() => setIntroDone(true)} waiting={introDone} />

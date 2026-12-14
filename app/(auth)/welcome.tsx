@@ -16,7 +16,7 @@ const points = isCaptainApp
     ]
   : [
       { value: 'Live', label: 'Ride tracking' },
-      { value: 'Free', label: 'First ride' },
+      { value: 'Fixed', label: 'Fare, no surge' },
       { value: 'Local', label: 'Nagar rides' },
     ];
 

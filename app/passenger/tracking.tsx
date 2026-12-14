@@ -3,8 +3,19 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { Platform, Pressable, TextInput, View } from 'react-native';
 
-import { firstParam, formatWhen, inr, passengerHeadline, rideFare, rideSteps, rideTypeLabel } from '../../src/data';
+import {
+  fareLabel,
+  firstParam,
+  formatWhen,
+  inr,
+  isFreeRide,
+  passengerHeadline,
+  rideFare,
+  rideSteps,
+  rideTypeLabel,
+} from '../../src/data';
 import { useLang } from '../../src/i18n';
+import { RateRideCard, RatingChip, useDriverRating } from '../../src/ratings';
 import { RealMap } from '../../src/real-map';
 import { SafetyBar } from '../../src/safety';
 import { useStore } from '../../src/store';
@@ -12,6 +23,7 @@ import { colors, font } from '../../src/theme';
 import type { Ride, RideStatus } from '../../src/types';
 import { formatArrival, formatDistance, useDriverTracking } from '../../src/use-driver-tracking';
 import type { DriverTracking } from '../../utils/api';
+import { supabase } from '../../utils/supabase';
 import {
   AppText,
   Avatar,
@@ -78,7 +90,7 @@ function RideTypeSwitch({ ride, onError }: { ride: Ride; onError: (message: stri
             </AppText>
           ) : null}
           <Button
-            label={pending ? 'Switching…' : t('Switch to Private · {a}', { a: inr(privateFare) })}
+            label={pending ? 'Switching…' : t('Switch to Private · {a}', { a: isFreeRide(ride) ? t('FREE') : inr(privateFare) })}
             variant={waitedLong ? undefined : 'secondary'}
             loading={pending}
             onPress={() => void switchTo('private')}
@@ -86,7 +98,13 @@ function RideTypeSwitch({ ride, onError }: { ride: Ride; onError: (message: stri
         </>
       ) : !sharing && sharingFare < privateFare ? (
         <Button
-          label={pending ? 'Switching…' : t('Switch to Sharing · {a} (save {b})', { a: inr(sharingFare), b: inr(privateFare - sharingFare) })}
+          label={
+            pending
+              ? 'Switching…'
+              : isFreeRide(ride)
+                ? t('Switch to Sharing · {a}', { a: t('FREE') })
+                : t('Switch to Sharing · {a} (save {b})', { a: inr(sharingFare), b: inr(privateFare - sharingFare) })
+          }
           variant="secondary"
           loading={pending}
           onPress={() => void switchTo('sharing')}
@@ -114,7 +132,7 @@ function cancelReasons(status: RideStatus) {
 
 export default function TrackingScreen() {
   const router = useRouter();
-  const params = useLocalSearchParams<{ id?: string }>();
+  const params = useLocalSearchParams<{ id?: string; rate?: string }>();
   const { user, rideById, activePassengerRide, cancelRide, refreshRides } = useStore();
   const { t } = useLang();
   const id = firstParam(params.id);
@@ -131,6 +149,10 @@ export default function TrackingScreen() {
   const [message, setMessage] = useState('');
   const canCancel = ride?.status === 'requested' || ride?.status === 'accepted';
   const { tracking, route: liveRoute, loaded: trackingLoaded } = useDriverTracking(ride?.id, ride?.status);
+  // The captain's average rating on the driver card (undefined until a driver is assigned).
+  const { summary: driverRating } = useDriverRating(ride?.driverId ?? undefined);
+  // Stars picked on the home-screen "Rate your ride" prompt.
+  const presetStars = Math.min(5, Math.max(0, Number(firstParam(params.rate)) || 0));
   const driverFix = tracking?.driver ?? null;
 
   if (!ride) {
@@ -175,8 +197,8 @@ export default function TrackingScreen() {
           tone="info"
           message={
             typeof tracking?.coRiders === 'number' && tracking.coRiders > 0
-              ? t('Sharing with {n} other passenger(s). The driver may stop for them on the way. Your fare stays {a}.', { n: tracking.coRiders, a: inr(ride.fare) })
-              : t('Sharing ride: the driver may pick up or drop other passengers on the way. Your fare stays {a}.', { a: inr(ride.fare) })
+              ? t('Sharing with {n} other passenger(s). The driver may stop for them on the way. Your fare stays {a}.', { n: tracking.coRiders, a: fareLabel(ride) })
+              : t('Sharing ride: the driver may pick up or drop other passengers on the way. Your fare stays {a}.', { a: fareLabel(ride) })
           }
         />
       ) : null}
@@ -204,9 +226,16 @@ export default function TrackingScreen() {
             {passengerHeadline(ride.status)}
           </AppText>
           <AppText center color={colors.muted} style={{ marginTop: 4 }}>
-            {ride.status === 'completed' ? 'Paid in cash to your driver.' : 'You can book another e-rickshaw anytime.'}
+            {ride.status === 'completed'
+              ? isFreeRide(ride)
+                ? 'Your first ride was FREE. Nothing to pay.'
+                : 'Paid in cash to your driver.'
+              : 'You can book another e-rickshaw anytime.'}
           </AppText>
         </Surface>
+      ) : null}
+      {finished ? (
+        <RateRideCard ride={ride} initialStars={presetStars} />
       ) : (
         <>
           {pickupLat !== undefined && pickupLng !== undefined && dropLat !== undefined && dropLng !== undefined ? (
@@ -242,9 +271,12 @@ export default function TrackingScreen() {
               </AppText>
             </View>
             {ride.status === 'requested' ? (
-              <AppText size={13} color={colors.muted} style={{ marginTop: 6 }}>
-                Keep this screen open. Driver details appear here as soon as someone accepts.
-              </AppText>
+              <>
+                <AppText size={13} color={colors.muted} style={{ marginTop: 6 }}>
+                  Keep this screen open. Driver details appear here as soon as someone accepts.
+                </AppText>
+                <DispatchStatus rideId={ride.id} />
+              </>
             ) : null}
             <View style={{ flexDirection: 'row', gap: 6, marginTop: 14 }}>
               {rideSteps.map((step, index) => (
@@ -323,6 +355,7 @@ export default function TrackingScreen() {
                 </AppText>
                 <Ionicons name="shield-checkmark" size={15} color={colors.green} />
               </View>
+              <RatingChip summary={driverRating} />
               <AppText size={13} color={colors.muted} numberOfLines={1}>
                 {ride.vehicleModel ?? 'E-Rickshaw'}
               </AppText>
@@ -589,6 +622,44 @@ function NumberPlate({ value }: { value: string }) {
     >
       <AppText size={13} weight="extra" style={{ letterSpacing: 1 }}>
         {value}
+      </AppText>
+    </View>
+  );
+}
+
+// "Sent to 5 captains within 500 m": how far the request has reached (backend/sql/push-ride-dispatch.sql).
+// Shows nothing until that SQL is installed.
+function DispatchStatus({ rideId }: { rideId: string }) {
+  const { t } = useLang();
+  const [status, setStatus] = useState<{ captains: number; radiusKm: number } | null>(null);
+
+  useEffect(() => {
+    let stopped = false;
+    const load = async () => {
+      const { data, error } = await supabase.rpc('ride_dispatch_status', { p_ride_id: rideId });
+      const row = Array.isArray(data) ? (data[0] as { captains?: number; radius_km?: number } | undefined) : undefined;
+      if (stopped || error || !row) return;
+      setStatus({ captains: Number(row.captains ?? 0), radiusKm: Number(row.radius_km ?? 0) });
+    };
+    void load();
+    const timer = setInterval(() => void load(), 8_000);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
+  }, [rideId]);
+
+  if (!status) return null;
+  const area = status.radiusKm < 1 ? `${Math.round(status.radiusKm * 1000)} m` : `${Math.round(status.radiusKm)} km`;
+  return (
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 10, backgroundColor: colors.blueSoft, borderRadius: 12, padding: 10 }}>
+      <Ionicons name="radio-outline" size={18} color={colors.navy} />
+      <AppText size={13} weight="semibold" color={colors.navy} style={{ flex: 1 }}>
+        {[
+          status.captains > 0
+            ? t(status.captains === 1 ? 'Sent to 1 captain within {area}' : 'Sent to {n} captains within {area}', { n: status.captains, area })
+            : t('Looking for captains near you…'),
+        ]}
       </AppText>
     </View>
   );

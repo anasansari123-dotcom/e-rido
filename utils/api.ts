@@ -147,6 +147,8 @@ export type RouteQuote = {
   distanceKm: number;
   minutes: number;
   fare: number;
+  // The signed-in passenger's next booking is free (first ride).
+  firstRideFree?: boolean;
   polyline: string;
   source: 'route' | 'estimate';
   // Sent by servers with Private/Sharing; older servers send only `fare` (1-seat sharing).
@@ -198,6 +200,11 @@ export type NearbyPlace = Place & { kind: string };
 export function getNearbyPlaces(near: { lat: number; lng: number }) {
   const params = new URLSearchParams({ lat: near.lat.toFixed(5), lng: near.lng.toFixed(5) });
   return apiRequest<{ places: NearbyPlace[] }>(`/maps/nearby?${params.toString()}`, { auth: true });
+}
+
+// Older servers do not have this route: treat as "no offer".
+export function getMyPromos() {
+  return apiRequest<{ firstRideFree: boolean }>('/promos/me', { auth: true });
 }
 
 export function getRouteQuote(pickup: Place, drop: Place) {
@@ -260,6 +267,8 @@ export type BookedRide = {
   dropLat: number;
   dropLng: number;
   fare: number;
+  promo?: string;
+  listFare?: number;
   distanceKm: number;
   minutes: number;
   rideType?: RideType;

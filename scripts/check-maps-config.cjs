@@ -34,7 +34,10 @@ const key = keys[0].$['android:value'];
 assert.ok(typeof key === 'string' && /^AIza[\w-]{35}$/.test(key), 'Configure a Google API key in .env.local or EAS.');
 assert.ok(!JSON.stringify(publicConfig).includes(key), 'The native Maps key must not appear in public Expo config.');
 assert.equal(publicConfig.extra.androidGoogleMaps, true, 'Map availability flag is missing.');
-const permissions = (android['uses-permission'] ?? []).map((entry) => entry.$['android:name']);
+// Entries marked tools:node="remove" are blocked (android.blockedPermissions), not requested.
+const permissions = (android['uses-permission'] ?? [])
+  .filter((entry) => entry.$['tools:node'] !== 'remove')
+  .map((entry) => entry.$['android:name']);
 assert.ok(permissions.includes('android.permission.ACCESS_FINE_LOCATION'), 'Fine location permission is missing.');
 assert.ok(permissions.includes('android.permission.ACCESS_COARSE_LOCATION'), 'Coarse location permission is missing.');
 assert.ok(!permissions.includes('android.permission.ACCESS_BACKGROUND_LOCATION'), 'Background location is not needed.');

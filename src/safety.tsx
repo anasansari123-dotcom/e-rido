@@ -5,7 +5,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Linking, Modal, Platform, Pressable, ScrollView, Share, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { formatPhone, inr, normalizePhone } from './data';
+import { fareLabel, formatPhone, normalizePhone } from './data';
 import { tr, useLang } from './i18n';
 import { colors, shadow } from './theme';
 import type { Ride } from './types';
@@ -127,7 +127,7 @@ function tripMessage(ride: Ride, role: SafetyRole, point: Point | null, sos: boo
     lines.push(tr('Passenger: {name}', { name: ride.passengerName }));
   }
   lines.push(tr('From: {place}', { place: ride.pickup }), tr('To: {place}', { place: ride.drop }));
-  if (!sos) lines.push(tr('Fare: {a}', { a: inr(ride.fare) }));
+  if (!sos) lines.push(tr('Fare: {a}', { a: fareLabel(ride) }));
   lines.push(tr('Sent from MTUK Nagar Ride'));
   return lines.join('\n');
 }
@@ -521,8 +521,10 @@ function ContactForm({
 }
 
 // Profile card (both apps): add, change or remove the emergency contact.
-export function EmergencyContactCard() {
-  const { contact, loaded, save, remove } = useEmergencyContact();
+// Pass `state` to share one emergency-contact state with other cards on the same screen.
+export function EmergencyContactCard({ state }: { state?: ReturnType<typeof useEmergencyContact> } = {}) {
+  const own = useEmergencyContact();
+  const { contact, loaded, save, remove } = state ?? own;
   const [editing, setEditing] = useState(false);
   if (!loaded) return null;
 

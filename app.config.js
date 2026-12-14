@@ -14,6 +14,30 @@ const iosMapsKey = process.env.GOOGLE_MAPS_IOS_API_KEY?.trim();
 const rawVariant = process.env.APP_VARIANT?.trim().toLowerCase();
 const appVariant = rawVariant === 'passenger' || rawVariant === 'driver' ? rawVariant : 'all';
 const isCaptain = appVariant === 'driver';
+const isPassenger = appVariant === 'passenger';
+
+// Permissions no build needs. Leaving them in the manifest makes Google Play ask for extra
+// declarations (or reject the app): "draw over other apps", old storage access.
+// The photo picker works without storage permission on every Android version.
+const BLOCKED_PERMISSIONS = [
+  'android.permission.SYSTEM_ALERT_WINDOW',
+  'android.permission.READ_EXTERNAL_STORAGE',
+  'android.permission.WRITE_EXTERNAL_STORAGE',
+  'android.permission.READ_MEDIA_IMAGES',
+  'android.permission.READ_MEDIA_VIDEO',
+  'android.permission.READ_MEDIA_AUDIO',
+  'android.permission.ACCESS_BACKGROUND_LOCATION',
+];
+// The passenger-only app never runs the captain's "online" location service or the partner
+// application camera, so it must not declare them (Play would ask for a foreground-service
+// location declaration and a video).
+// The captain app has no place search, so no voice search and no microphone.
+const CAPTAIN_BLOCKED_PERMISSIONS = ['android.permission.RECORD_AUDIO'];
+const VOICE_MIC_TEXT = (name) => `Allow ${name} to use the microphone so you can say a place name to search it.`;
+const PASSENGER_BLOCKED_PERMISSIONS = [
+  'android.permission.FOREGROUND_SERVICE_LOCATION',
+  'android.permission.CAMERA',
+];
 const CAPTAIN_PACKAGE = 'com.mohdanas786.eride.captain';
 
 // Android push (FCM V1) needs Firebase's google-services.json in the project root, and it must list
@@ -59,14 +83,42 @@ module.exports = ({ config }) => {
     ...(config.plugins ?? []),
     'expo-video',
     [
+      // Smaller Android app. Real phones only (x86 / x86_64 are emulators), R8 + resource shrinking,
+      // and native libraries stored compressed, so the APK download is roughly half the size.
+      // armeabi-v7a stays for older budget phones. Play Store bundles also get these settings.
+      'expo-build-properties',
+      {
+        android: {
+          buildArchs: ['arm64-v8a', 'armeabi-v7a'],
+          enableMinifyInReleaseBuilds: true,
+          enableShrinkResourcesInReleaseBuilds: true,
+          useLegacyPackaging: true,
+        },
+      },
+    ],
+    [
       // Captain partner application: live selfie + document photos. No microphone needed.
       'expo-image-picker',
       {
         cameraPermission: `Allow ${name} to use the camera for your live photo and document photos.`,
         photosPermission: `Allow ${name} to pick document photos from your gallery.`,
-        microphonePermission: false,
+        // Video recording is not used. The microphone is only for voice place search (passenger),
+        // added below; false here would block it.
+        microphonePermission: isCaptain ? false : VOICE_MIC_TEXT(name),
       },
     ],
+    ...(isCaptain
+      ? []
+      : [
+          [
+            // Speak a pickup / drop place instead of typing it (src/voice-search.tsx).
+            'expo-speech-recognition',
+            {
+              microphonePermission: VOICE_MIC_TEXT(name),
+              speechRecognitionPermission: `Allow ${name} to turn your voice into text to search places.`,
+            },
+          ],
+        ]),
     [
       'expo-notifications',
       {
@@ -84,8 +136,9 @@ module.exports = ({ config }) => {
         // Drivers on a trip keep sharing their position while navigating in Google Maps. This uses
         // a location foreground service (with a notification), so "While using the app" permission
         // is enough: no ACCESS_BACKGROUND_LOCATION / "Allow all the time".
-        isAndroidForegroundServiceEnabled: true,
-        isIosBackgroundLocationEnabled: true,
+        // Passenger-only app: no background location at all.
+        isAndroidForegroundServiceEnabled: !isPassenger,
+        isIosBackgroundLocationEnabled: !isPassenger,
       },
     ],
   ];
@@ -108,6 +161,12 @@ module.exports = ({ config }) => {
     android: {
       ...config.android,
       package: androidPackage,
+      blockedPermissions: [
+        ...(config.android?.blockedPermissions ?? []),
+        ...BLOCKED_PERMISSIONS,
+        ...(isPassenger ? PASSENGER_BLOCKED_PERMISSIONS : []),
+        ...(isCaptain ? CAPTAIN_BLOCKED_PERMISSIONS : []),
+      ],
       ...(isCaptain
         ? {
             adaptiveIcon: {

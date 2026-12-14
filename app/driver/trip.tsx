@@ -4,13 +4,14 @@ import { useState } from 'react';
 import { Pressable, ScrollView, View } from 'react-native';
 
 import {
-  driverActionLabel,
   distanceLabel,
+  driverActionLabel,
   driverHeadline,
   firstName,
   firstParam,
   formatPhone,
   inr,
+  isFreeRide,
   isSharingRide,
   nextStops,
   statusMeta,
@@ -325,8 +326,16 @@ export default function TripScreen() {
       {ride.status === 'accepted' || ride.status === 'arriving' || ride.status === 'ongoing' ? (
         <SafetyBar ride={ride} role="driver" />
       ) : null}
+      {isFreeRide(ride) ? (
+        <View style={{ backgroundColor: colors.mint, borderRadius: 16, padding: 14, marginBottom: 12, flexDirection: 'row', gap: 10, alignItems: 'center' }}>
+          <Ionicons name="gift" size={22} color={colors.green} />
+          <AppText size={13} weight="semibold" color={colors.ink} style={{ flex: 1 }}>
+            {t("FREE first ride: don't collect cash from the passenger. MTUK pays you {a}.", { a: inr(ride.listFare ?? 0) })}
+          </AppText>
+        </View>
+      ) : null}
       <RouteSummary ride={ride} />
-      {ride.status === 'completed' ? (
+      {ride.status === 'completed' && !isFreeRide(ride) ? (
         <AppText center color={colors.muted} style={{ marginTop: 14 }}>
           {t('Collect {a} in cash from the passenger.', { a: inr(ride.fare) })}
         </AppText>

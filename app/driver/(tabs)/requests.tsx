@@ -8,6 +8,7 @@ import {
   firstParam,
   formatWhen,
   inr,
+  isFreeRide,
   sharingRouteFit,
   VEHICLE_SEATS,
 } from '../../../src/data';
@@ -124,11 +125,11 @@ export default function RequestsScreen() {
                     </AppText>
                   </View>
                   <View style={{ alignItems: 'flex-end' }}>
-                    <AppText size={22} weight="extra">
-                      {inr(ride.fare)}
+                    <AppText size={22} weight="extra" color={isFreeRide(ride) ? colors.green : colors.ink}>
+                      {isFreeRide(ride) ? inr(ride.listFare ?? 0) : inr(ride.fare)}
                     </AppText>
-                    <AppText size={12} color={colors.muted}>
-                      Cash
+                    <AppText size={12} weight={isFreeRide(ride) ? 'bold' : 'regular'} color={isFreeRide(ride) ? colors.green : colors.muted}>
+                      {isFreeRide(ride) ? 'FREE · MTUK pays' : 'Cash'}
                     </AppText>
                   </View>
                 </View>

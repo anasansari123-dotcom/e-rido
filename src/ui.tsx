@@ -1,8 +1,9 @@
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
-import { useRouter } from 'expo-router';
-import { useEffect, useState } from 'react';
+import { useFocusEffect, useRouter } from 'expo-router';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   Animated,
   Image,
   KeyboardAvoidingView,
@@ -23,9 +24,10 @@ import {
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { formatWhen, initials, inr, rideTypeLabel, statusMeta } from './data';
+import { fareLabel, formatWhen, initials, isFreeRide, rideTypeLabel, statusMeta } from './data';
 import { useLang } from './i18n';
 import { colors, font, shadow } from './theme';
+import { Float, PressableScale, Stagger } from './motion';
 import type { Ride, RideStatus } from './types';
 
 type Weight = keyof typeof font;
@@ -167,10 +169,7 @@ export function Button({
       ]}
     >
       {loading ? <ActivityIndicator size="small" color={palette.text} /> : icon}
-      <Text
-        maxFontSizeMultiplier={1.2}
-        style={{ fontFamily: font.bold, fontSize: 16, color: palette.text, lineHeight: 20 }}
-      >
+      <Text maxFontSizeMultiplier={1.2} style={{ fontFamily: font.bold, fontSize: 16, color: palette.text, lineHeight: 20 }}>
         {t(label)}
       </Text>
     </Pressable>
@@ -246,10 +245,7 @@ export function Field({
 }
 
 export function Banner({ message, tone = 'danger' }: { message: string; tone?: 'danger' | 'info' }) {
-  const palette =
-    tone === 'info'
-      ? { bg: colors.blueSoft, fg: colors.navy }
-      : { bg: colors.dangerSoft, fg: colors.danger };
+  const palette = tone === 'info' ? { bg: colors.blueSoft, fg: colors.navy } : { bg: colors.dangerSoft, fg: colors.danger };
   return (
     <View style={{ backgroundColor: palette.bg, borderRadius: 14, padding: 12, marginBottom: 14 }}>
       <AppText size={13} weight="medium" color={palette.fg}>
@@ -257,6 +253,22 @@ export function Banner({ message, tone = 'danger' }: { message: string; tone?: '
       </AppText>
     </View>
   );
+}
+
+// Every screen opens from the top. Tabs stay mounted in the background, so without this a tab
+// reopens wherever it was last scrolled. Runs as the screen is left (hidden), so nothing jumps
+// on screen when the user comes back.
+export function useScrollTopOnLeave() {
+  const ref = useRef<ScrollView>(null);
+  useFocusEffect(
+    useCallback(
+      () => () => {
+        ref.current?.scrollTo({ y: 0, animated: false });
+      },
+      [],
+    ),
+  );
+  return ref;
 }
 
 export function Page({
@@ -273,14 +285,14 @@ export function Page({
   onRefresh?: () => void;
 }) {
   const insets = useSafeAreaInsets();
-  const edges = bottomInset
-    ? (['top', 'left', 'right', 'bottom'] as const)
-    : (['top', 'left', 'right'] as const);
+  const scrollRef = useScrollTopOnLeave();
+  const edges = bottomInset ? (['top', 'left', 'right', 'bottom'] as const) : (['top', 'left', 'right'] as const);
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.paper }} edges={edges}>
       <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'web' ? undefined : 'padding'}>
         <ScrollView
+          ref={scrollRef}
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
           refreshControl={
@@ -296,7 +308,7 @@ export function Page({
           }
           contentContainerStyle={{ padding: 20, paddingBottom: footer ? 20 : 28 }}
         >
-          {children}
+          <Stagger>{children}</Stagger>
         </ScrollView>
         {footer ? (
           <View
@@ -336,15 +348,7 @@ export function BackButton({ fallback }: { fallback?: string }) {
   );
 }
 
-export function ScreenHeader({
-  title,
-  subtitle,
-  fallback,
-}: {
-  title: string;
-  subtitle?: string;
-  fallback?: string;
-}) {
+export function ScreenHeader({ title, subtitle, fallback }: { title: string; subtitle?: string; fallback?: string }) {
   return (
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 18 }}>
       <BackButton fallback={fallback} />
@@ -417,13 +421,7 @@ export function StatusPill({ status }: { status: RideStatus }) {
 }
 
 // "Private" (navy) or "Sharing · N seats" (green). Renders nothing for rides without a type.
-export function RideTypeBadge({
-  ride,
-  style,
-}: {
-  ride: Pick<Ride, 'rideType' | 'seats'>;
-  style?: StyleProp<ViewStyle>;
-}) {
+export function RideTypeBadge({ ride, style }: { ride: Pick<Ride, 'rideType' | 'seats'>; style?: StyleProp<ViewStyle> }) {
   useLang(); // re-render when the language changes (rideTypeLabel is translated)
   const label = rideTypeLabel(ride);
   if (!label) return null;
@@ -609,8 +607,8 @@ export function RouteSummary({ ride }: { ride: Ride }) {
           </AppText>
           <RideTypeBadge ride={ride} />
         </View>
-        <AppText size={18} weight="extra">
-          {inr(ride.fare)}
+        <AppText size={18} weight="extra" color={isFreeRide(ride) ? colors.green : colors.ink}>
+          {fareLabel(ride)}
         </AppText>
       </View>
     </Surface>
@@ -620,7 +618,7 @@ export function RouteSummary({ ride }: { ride: Ride }) {
 export function RideRow({ ride, onPress }: { ride: Ride; onPress?: () => void }) {
   const { t } = useLang();
   return (
-    <Pressable accessibilityRole={onPress ? 'button' : undefined} disabled={!onPress} onPress={onPress}>
+    <PressableScale accessibilityRole={onPress ? 'button' : undefined} disabled={!onPress} onPress={onPress} scaleTo={0.98}>
       <Surface style={{ marginBottom: 10 }}>
         <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 12 }}>
           <View style={{ flex: 1 }}>
@@ -631,7 +629,9 @@ export function RideRow({ ride, onPress }: { ride: Ride; onPress?: () => void })
               {t('to {place}', { place: ride.drop })}
             </AppText>
           </View>
-          <AppText weight="extra">{inr(ride.fare)}</AppText>
+          <AppText weight="extra" color={isFreeRide(ride) ? colors.green : colors.ink}>
+            {fareLabel(ride)}
+          </AppText>
         </View>
         <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 12 }}>
           <AppText size={12} color={colors.muted}>
@@ -641,24 +641,18 @@ export function RideRow({ ride, onPress }: { ride: Ride; onPress?: () => void })
           <StatusPill status={ride.status} />
         </View>
       </Surface>
-    </Pressable>
+    </PressableScale>
   );
 }
 
-export function EmptyState({
-  title,
-  body,
-  action,
-}: {
-  title: string;
-  body: string;
-  action?: React.ReactNode;
-}) {
+export function EmptyState({ title, body, action }: { title: string; body: string; action?: React.ReactNode }) {
   return (
     <View style={{ alignItems: 'center', paddingVertical: 28, paddingHorizontal: 8 }}>
-      <View style={styles.emptyMark}>
-        <MaterialCommunityIcons name="rickshaw" size={30} color={colors.green} />
-      </View>
+      <Float>
+        <View style={styles.emptyMark}>
+          <MaterialCommunityIcons name="rickshaw" size={30} color={colors.green} />
+        </View>
+      </Float>
       <AppText weight="bold" size={18} center>
         {title}
       </AppText>
@@ -719,7 +713,10 @@ export function AboutLink() {
       accessibilityRole="button"
       accessibilityLabel="About M-TUK Innovations"
       onPress={() => router.push('/about')}
-      style={({ pressed }) => [styles.surface, { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 12, opacity: pressed ? 0.8 : 1 }]}
+      style={({ pressed }) => [
+        styles.surface,
+        { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 12, opacity: pressed ? 0.8 : 1 },
+      ]}
     >
       <View
         style={{
@@ -913,3 +910,16 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
 });
+
+// Yes/No confirm that works everywhere: React Native Web's Alert.alert ignores buttons,
+// so the web build uses the browser's confirm dialog instead.
+export function confirmAction(title: string, message: string, confirmLabel: string, onConfirm: () => void) {
+  if (Platform.OS === 'web') {
+    if (typeof window !== 'undefined' && window.confirm(`${title}\n\n${message}`)) onConfirm();
+    return;
+  }
+  Alert.alert(title, message, [
+    { text: 'Cancel', style: 'cancel' },
+    { text: confirmLabel, style: 'destructive', onPress: onConfirm },
+  ]);
+}

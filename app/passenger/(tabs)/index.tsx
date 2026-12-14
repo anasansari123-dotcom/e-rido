@@ -5,6 +5,7 @@ import { Pressable, RefreshControl, ScrollView, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import {
+  fareLabel,
   fareSlabs,
   firstName,
   formatWhen,
@@ -19,10 +20,14 @@ import { useLang } from '../../../src/i18n';
 import { RealMap } from '../../../src/real-map';
 import { useStore } from '../../../src/store';
 import { colors, shadow } from '../../../src/theme';
+import { Stagger } from '../../../src/motion';
 import type { Ride } from '../../../src/types';
-import { AppText, Avatar, Banner, PulseDot, SectionLabel, StatusPill, Wordmark } from '../../../src/ui';
+import { AppText, Avatar, Banner, PulseDot, SectionLabel, StatusPill, Wordmark, useScrollTopOnLeave } from '../../../src/ui';
 import { useCurrentLocation } from '../../../src/use-current-location';
 import { LocationBanner } from '../../../src/location-banner';
+import { voiceSearchAvailable } from '../../../src/voice-search';
+import { RateLastRidePrompt } from '../../../src/ratings';
+import { useFirstRideOffer, useWelcomeOffer, WelcomeOfferModal } from '../../../src/welcome-offer';
 import { getNearbyPlaces, type NearbyPlace } from '../../../utils/api';
 
 type Icon = keyof typeof Ionicons.glyphMap;
@@ -104,8 +109,11 @@ function useNearbyPlaces(here: Point | null) {
 
 export default function PassengerHome() {
   const router = useRouter();
+  const scrollRef = useScrollTopOnLeave();
   const { user, activePassengerRide, passengerRides, refreshRides } = useStore();
   const { t } = useLang();
+  const canSpeak = useMemo(() => voiceSearchAvailable(), []);
+  const openBooking = () => router.push('/passenger/book');
   const [refreshing, setRefreshing] = useState(false);
   const [message, setMessage] = useState('');
   const {
@@ -120,6 +128,9 @@ export default function PassengerHome() {
     [currentLocation],
   );
   const nearby = useNearbyPlaces(here);
+  // First ride free: asked from the server, so the home screen only promises what it will do.
+  const firstRideFree = useFirstRideOffer(user?.id, passengerRides.length);
+  const welcome = useWelcomeOffer(user?.id, firstRideFree);
   if (!user) return null;
 
   const again = recentDrops(passengerRides, here);
@@ -131,6 +142,7 @@ export default function PassengerHome() {
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.paper }} edges={['top']}>
       <ScrollView
+        ref={scrollRef}
         showsVerticalScrollIndicator={false}
         refreshControl={
           <RefreshControl
@@ -149,6 +161,7 @@ export default function PassengerHome() {
         }
         contentContainerStyle={{ padding: 20, paddingBottom: 28 }}
       >
+        <Stagger>
         {message ? <Banner message={message} /> : null}
         <LocationBanner
           message={locationError}
@@ -198,7 +211,7 @@ export default function PassengerHome() {
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 8 }}>
                 <StatusPill status={activePassengerRide.status} />
                 <AppText size={13} weight="bold">
-                  {inr(activePassengerRide.fare)}
+                  {fareLabel(activePassengerRide)}
                 </AppText>
               </View>
             </View>
@@ -206,68 +219,117 @@ export default function PassengerHome() {
           </Pressable>
         ) : null}
 
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Book a ride. Where to?"
-          onPress={() => router.push('/passenger/book')}
-          style={({ pressed }) => ({
+        {!activePassengerRide ? (
+          <RateLastRidePrompt
+            rides={passengerRides}
+            onOpen={(ride, stars) => router.push({ pathname: '/passenger/tracking', params: { id: ride.id, rate: String(stars) } })}
+          />
+        ) : null}
+
+        {/* Booking card. Its parts are separate buttons (never one button inside another, which breaks on web). */}
+        <View
+          style={{
             marginTop: 18,
             backgroundColor: colors.greenDark,
             borderRadius: 24,
             padding: 14,
-            opacity: pressed ? 0.94 : 1,
             ...shadow,
-          })}
+          }}
         >
-          <View pointerEvents="none">
-            <RealMap
-              current={
-                currentLocation
-                  ? { latitude: currentLocation.lat, longitude: currentLocation.lng, title: currentLocation.name }
-                  : undefined
-              }
-              height={150}
-            />
-          </View>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 12, marginLeft: 2 }}>
-            <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: colors.gold }} />
-            <AppText size={12} weight="semibold" color="rgba(255,255,255,0.8)" numberOfLines={1} style={{ flex: 1 }}>
-              {currentLocation ? t('Pickup: {place}', { place: currentLocation.name }) : t('Finding your location…')}
-            </AppText>
-          </View>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t('Book a ride. Where to?')}
+            onPress={openBooking}
+            style={({ pressed }) => ({ opacity: pressed ? 0.94 : 1 })}
+          >
+            <View pointerEvents="none">
+              <RealMap
+                current={
+                  currentLocation
+                    ? { latitude: currentLocation.lat, longitude: currentLocation.lng, title: currentLocation.name }
+                    : undefined
+                }
+                height={150}
+              />
+            </View>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 12, marginLeft: 2 }}>
+              <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: colors.gold }} />
+              <AppText size={12} weight="semibold" color="rgba(255,255,255,0.8)" numberOfLines={1} style={{ flex: 1 }}>
+                {currentLocation ? t('Pickup: {place}', { place: currentLocation.name }) : t('Finding your location…')}
+              </AppText>
+            </View>
+          </Pressable>
           <View
             style={{
               marginTop: 10,
               height: 54,
               borderRadius: 16,
               backgroundColor: colors.white,
-              paddingHorizontal: 14,
+              paddingRight: 11,
               flexDirection: 'row',
               alignItems: 'center',
-              gap: 10,
+              gap: 8,
+              overflow: 'hidden',
             }}
           >
-            <Ionicons name="search" size={18} color={colors.green} />
-            <AppText weight="bold" style={{ flex: 1 }}>
-              Where to?
-            </AppText>
-            <View
-              style={{
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('Where to?')}
+              onPress={openBooking}
+              style={({ pressed }) => ({
+                flex: 1,
+                height: '100%',
+                paddingLeft: 14,
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 10,
+                backgroundColor: pressed ? colors.paper : 'transparent',
+              })}
+            >
+              <Ionicons name="search" size={18} color={colors.green} />
+              <AppText weight="bold" style={{ flex: 1 }}>
+                Where to?
+              </AppText>
+            </Pressable>
+            {canSpeak ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t('Say where to go')}
+                hitSlop={6}
+                onPress={() => router.push({ pathname: '/passenger/book', params: { voice: 'drop' } })}
+                style={({ pressed }) => ({
+                  width: 32,
+                  height: 32,
+                  borderRadius: 10,
+                  backgroundColor: pressed ? colors.mint : colors.paper,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                })}
+              >
+                <Ionicons name="mic" size={17} color={colors.navy} />
+              </Pressable>
+            ) : null}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('Book a ride')}
+              onPress={openBooking}
+              style={({ pressed }) => ({
                 width: 32,
                 height: 32,
                 borderRadius: 10,
                 backgroundColor: colors.gold,
                 alignItems: 'center',
                 justifyContent: 'center',
-              }}
+                opacity: pressed ? 0.85 : 1,
+              })}
             >
               <Ionicons name="arrow-forward" size={17} color={colors.greenDeep} />
-            </View>
+            </Pressable>
           </View>
           <AppText size={12} color="rgba(255,255,255,0.7)" style={{ marginTop: 10, marginLeft: 2 }}>
-            First ride free · No surge · Pay in cash
+            {firstRideFree ? 'First ride free · No surge · Pay in cash' : 'Fixed fares · No surge · Pay in cash'}
           </AppText>
-        </Pressable>
+        </View>
 
         <Pressable
           accessibilityRole="button"
@@ -488,7 +550,18 @@ export default function PassengerHome() {
             ))}
           </View>
         </View>
+        </Stagger>
       </ScrollView>
+      <WelcomeOfferModal
+        visible={welcome.visible}
+        name={user.name}
+        onClose={welcome.close}
+        onBook={() => {
+          welcome.close();
+          openBooking();
+        }}
+      />
     </SafeAreaView>
   );
 }
+

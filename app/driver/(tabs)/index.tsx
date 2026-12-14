@@ -4,19 +4,30 @@ import { useState } from 'react';
 import { Pressable, RefreshControl, ScrollView, Switch, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { firstName, greeting, inr, statusMeta, VEHICLE_SEATS } from '../../../src/data';
+import { AlertReadinessCard } from '../../../src/alert-readiness';
+import {
+  captainEarning,
+  captainFareLabel,
+  firstName,
+  greeting,
+  inr,
+  statusMeta,
+  VEHICLE_SEATS,
+} from '../../../src/data';
 import { useLang } from '../../../src/i18n';
 import { PartnerStatusCard, usePartnerApplication } from '../../../src/partner-status';
 import { useProfilePhoto } from '../../../src/profile-photo';
 import { RealMap } from '../../../src/real-map';
 import { useStore } from '../../../src/store';
 import { colors, shadow } from '../../../src/theme';
-import { AppText, Avatar, Banner, RideTypeBadge, Wordmark } from '../../../src/ui';
+import { LivePulse, Stagger } from '../../../src/motion';
+import { AppText, Avatar, Banner, RideTypeBadge, Wordmark, useScrollTopOnLeave } from '../../../src/ui';
 import { useCurrentLocation } from '../../../src/use-current-location';
 import { LocationBanner } from '../../../src/location-banner';
 
 export default function DriverHome() {
   const router = useRouter();
+  const scrollRef = useScrollTopOnLeave();
   const { user, online, setOnline, driverRides, activeDriverRides, capacity, incoming, refreshRides } = useStore();
   const { t } = useLang();
   const [refreshing, setRefreshing] = useState(false);
@@ -35,7 +46,7 @@ export default function DriverHome() {
   const today = driverRides.filter(
     (ride) => ride.status === 'completed' && new Date(ride.createdAt).toDateString() === new Date().toDateString(),
   );
-  const earned = today.reduce((sum, ride) => sum + ride.fare, 0);
+  const earned = today.reduce((sum, ride) => sum + captainEarning(ride), 0);
   const allTrips = driverRides.filter((ride) => ride.status === 'completed').length;
   const stats = [
     { label: 'Earned today', value: inr(earned) },
@@ -46,6 +57,7 @@ export default function DriverHome() {
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.paper }} edges={['top']}>
       <ScrollView
+        ref={scrollRef}
         showsVerticalScrollIndicator={false}
         refreshControl={
           <RefreshControl
@@ -64,6 +76,7 @@ export default function DriverHome() {
         }
         contentContainerStyle={{ padding: 20, paddingBottom: 28 }}
       >
+        <Stagger>
         {message ? <Banner message={message} /> : null}
         {!user.verified ? <PartnerStatusCard application={kyc.application} loaded={kyc.loaded} /> : null}
         <LocationBanner
@@ -98,9 +111,12 @@ export default function DriverHome() {
         <View style={{ marginTop: 20, backgroundColor: colors.greenDark, borderRadius: 24, padding: 16, ...shadow }}>
           <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 14 }}>
             <View style={{ flex: 1 }}>
-              <AppText color="#FFFFFF" size={20} weight="extra">
-                {online ? 'You are online' : 'You are offline'}
-              </AppText>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                <LivePulse color={online && user.verified ? colors.green : '#9AABBC'} active={online && user.verified} />
+                <AppText color="#FFFFFF" size={20} weight="extra">
+                  {online ? 'You are online' : 'You are offline'}
+                </AppText>
+              </View>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 3 }}>
                 <Ionicons name="location" size={13} color={colors.gold} />
                 <AppText size={13} color="rgba(255,255,255,0.75)" numberOfLines={1} style={{ flex: 1 }}>
@@ -137,6 +153,8 @@ export default function DriverHome() {
                 : 'You are hidden and your location is not shared. Go online to receive requests.'}
           </AppText>
         </View>
+
+        {user.verified ? <AlertReadinessCard /> : null}
 
         <View style={{ flexDirection: 'row', gap: 10, marginTop: 16 }}>
           {stats.map((stat) => (
@@ -199,7 +217,7 @@ export default function DriverHome() {
               {t('{a} to {b}', { a: ride.pickup, b: ride.drop })}
             </AppText>
             <AppText size={13} weight="semibold" style={{ marginTop: 6 }}>
-              {t(statusMeta[ride.status].label)} · {inr(ride.fare)}
+              {t(statusMeta[ride.status].label)} · {captainFareLabel(ride)}
             </AppText>
           </Pressable>
         ))}
@@ -262,6 +280,7 @@ export default function DriverHome() {
             Ask the passenger for the trip OTP, then mark arrived, start, and complete. Cash is collected at the drop.
           </AppText>
         </View>
+        </Stagger>
       </ScrollView>
     </SafeAreaView>
   );

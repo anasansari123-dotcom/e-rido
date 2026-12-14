@@ -1,12 +1,13 @@
 import { Tabs } from 'expo-router';
 
+import { AnimatedTabBar } from '../../../src/animated-tab-bar';
 import { useTabOptions } from '../../../src/tab-options';
 import { TabItem } from '../../../src/ui';
 
 export default function PassengerTabs() {
   const screenOptions = useTabOptions();
   return (
-    <Tabs screenOptions={screenOptions}>
+    <Tabs screenOptions={screenOptions} tabBar={(props) => <AnimatedTabBar {...props} />}>
       <Tabs.Screen
         name="index"
         options={{

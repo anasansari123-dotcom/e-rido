@@ -84,7 +84,45 @@ async function requireUser(req: AuthedRequest, res: Response, next: NextFunction
   }
   req.authUser = data.user;
   req.accessToken = token;
+  await probePromoColumns(token);
   next();
+}
+
+// "First ride free" needs rides.promo and rides.list_fare (backend/sql/first-ride-and-ratings.sql).
+// Until that SQL is run, the server keeps working exactly as before: normal fares, no promo columns.
+// Checked once with the first signed-in request, and again every 10 minutes while still missing.
+let promoColumns: boolean | null = null;
+let promoCheckedAt = 0;
+
+async function probePromoColumns(token: string) {
+  if (promoColumns === true) return;
+  // Missing, or the check itself failed: do not repeat it on every request.
+  if (promoCheckedAt && Date.now() - promoCheckedAt < (promoColumns === false ? 10 * 60_000 : 30_000)) return;
+  promoCheckedAt = Date.now();
+  try {
+    const { error } = await userClient(token).from('rides').select('promo, list_fare').limit(1);
+    if (!error) promoColumns = true;
+    else if (isMissingColumn(error.code)) {
+      if (promoColumns === null) console.warn('First ride free is off: run backend/sql/first-ride-and-ratings.sql in Supabase.');
+      promoColumns = false;
+    }
+  } catch {
+    // Network problem: try again on the next request.
+  }
+}
+
+const FIRST_RIDE_PROMO = 'first_ride_free';
+
+// A passenger's first booking is free until one of their rides is completed or still open.
+// Cancelled bookings do not use up the offer.
+async function firstRideFree(token: string, userId: string) {
+  if (promoColumns !== true) return false;
+  const { count, error } = await userClient(token)
+    .from('rides')
+    .select('id', { count: 'exact', head: true })
+    .eq('passenger_id', userId)
+    .neq('status', 'cancelled');
+  return !error && count === 0;
 }
 
 function cleanText(value: unknown) {
@@ -580,14 +618,28 @@ app.post('/maps/quote', requireUser, async (req: AuthedRequest, res) => {
     return;
   }
   const quote = await quoteBetween(from, to);
+  const user = req.authUser;
+  const free = Boolean(user && req.accessToken && !isDriver(user) && (await firstRideFree(req.accessToken, user.id)));
   // `fare` stays the 1-seat sharing price for old app builds; new builds read `fares`.
   res.json({
     quote: {
       ...quote,
+      firstRideFree: free,
       fares: { sharing: priceFor(quote.distanceKm, 'sharing', 1), private: priceFor(quote.distanceKm, 'private', 1) },
       seats: { vehicle: VEHICLE_SEATS, maxSharing: MAX_SHARING_SEATS },
     },
   });
+});
+
+// Offers for the signed-in passenger (app welcome popup, home banner).
+app.get('/promos/me', requireUser, async (req: AuthedRequest, res) => {
+  const user = req.authUser;
+  const token = req.accessToken;
+  if (!user || !token || isDriver(user)) {
+    res.json({ firstRideFree: false });
+    return;
+  }
+  res.json({ firstRideFree: await firstRideFree(token, user.id) });
 });
 
 app.get('/passengers/me', requireUser, async (req: AuthedRequest, res) => {
@@ -726,6 +778,25 @@ function tableSaveError(table: 'passengers' | 'providers' | 'rides', message: st
   return 'Could not save the passenger.';
 }
 
+// Booking rate limit per passenger (in memory, per server instance): stops scripts and
+// repeated taps from flooding drivers with ride alerts.
+const BOOKING_WINDOW_MS = 10 * 60_000;
+const BOOKINGS_PER_WINDOW = 5;
+const recentBookings = new Map<string, number[]>();
+
+function allowBooking(userId: string) {
+  const now = Date.now();
+  const recent = (recentBookings.get(userId) ?? []).filter((at) => now - at < BOOKING_WINDOW_MS);
+  if (recent.length >= BOOKINGS_PER_WINDOW) {
+    recentBookings.set(userId, recent);
+    return false;
+  }
+  recent.push(now);
+  if (recentBookings.size > 10_000) recentBookings.clear();
+  recentBookings.set(userId, recent);
+  return true;
+}
+
 app.post('/rides', requireUser, async (req: AuthedRequest, res) => {
   const user = req.authUser;
   const token = req.accessToken;
@@ -743,6 +814,31 @@ app.post('/rides', requireUser, async (req: AuthedRequest, res) => {
     res.status(400).json({ error: 'Pickup and drop are required.' });
     return;
   }
+  if (metersBetween({ latitude: pickup.lat, longitude: pickup.lng }, { latitude: drop.lat, longitude: drop.lng }) < 100) {
+    res.status(400).json({ error: 'Pickup and drop are the same place. Choose a different drop.' });
+    return;
+  }
+  if (!allowBooking(user.id)) {
+    res.status(429).json({ error: 'Too many bookings in a short time. Please wait a few minutes and try again.' });
+    return;
+  }
+  // One open ride per passenger, checked here and not only in the app (the website books too).
+  await expireStaleRides(token, 'passenger_id', user.id);
+  const { data: openRide, error: openError } = await userClient(token)
+    .from('rides')
+    .select('id')
+    .eq('passenger_id', user.id)
+    .in('status', OPEN_RIDE_STATUSES)
+    .limit(1)
+    .maybeSingle();
+  if (openError) {
+    res.status(503).json({ error: tableSaveError('rides', openError.message, openError.code) });
+    return;
+  }
+  if (openRide) {
+    res.status(409).json({ error: 'You already have a ride in progress. Finish or cancel it before booking another.', rideId: openRide.id });
+    return;
+  }
   // Never trust a fare sent by the app; price the trip here.
   const quote = await quoteBetween(
     { latitude: pickup.lat, longitude: pickup.lng },
@@ -750,6 +846,8 @@ app.post('/rides', requireUser, async (req: AuthedRequest, res) => {
   );
   const rideType = readRideType(req.body?.rideType);
   const seats = readSeats(req.body?.seats, rideType);
+  const listFare = priceFor(quote.distanceKm, rideType, seats);
+  const free = await firstRideFree(token, user.id);
   const meta = user.user_metadata ?? {};
   const name = cleanText(meta.name) || 'Passenger';
   const phone = cleanText(meta.phone);
@@ -765,7 +863,8 @@ app.post('/rides', requireUser, async (req: AuthedRequest, res) => {
     drop_area: drop.area,
     drop_lat: drop.lat,
     drop_lng: drop.lng,
-    fare: priceFor(quote.distanceKm, rideType, seats),
+    fare: free ? 0 : listFare,
+    ...(free ? { promo: FIRST_RIDE_PROMO, list_fare: listFare } : null),
     distance_km: quote.distanceKm,
     minutes: quote.minutes,
     ride_type: rideType,
@@ -773,7 +872,7 @@ app.post('/rides', requireUser, async (req: AuthedRequest, res) => {
     status: 'requested',
     otp: String(Math.floor(1000 + Math.random() * 9000)),
   };
-  const { data, error } = await userClient(token).from('rides').insert(row).select(rideColumns).single();
+  const { data, error } = await userClient(token).from('rides').insert(row).select(rideCols() as typeof baseRideColumns).single();
   if (error || !data) {
     if (error && isMissingColumn(error.code)) {
       console.error('rides.ride_type / rides.seats are missing. Run backend/sql/ride-sharing.sql in the Supabase SQL editor.');
@@ -864,7 +963,7 @@ app.get('/rides/open', requireUser, async (req: AuthedRequest, res) => {
   }
   const { data, error } = await userClient(token)
     .from('rides')
-    .select(rideColumns)
+    .select(rideCols() as typeof baseRideColumns)
     .eq('status', 'requested')
     .gte('created_at', rideExpiryCutoff())
     .order('created_at', { ascending: true });
@@ -886,7 +985,7 @@ app.get('/rides/mine', requireUser, async (req: AuthedRequest, res) => {
   await expireStaleRides(token, column, user.id);
   const { data, error } = await userClient(token)
     .from('rides')
-    .select(rideColumns)
+    .select(rideCols() as typeof baseRideColumns)
     .eq(column, user.id)
     .order('created_at', { ascending: false })
     .limit(50);
@@ -1048,7 +1147,7 @@ app.post('/rides/:id/ride-type', requireUser, async (req: AuthedRequest, res) =>
   const client = userClient(token);
   const { data: current, error: readError } = await client
     .from('rides')
-    .select('id, distance_km, status')
+    .select((promoColumns === true ? 'id, distance_km, status, promo' : 'id, distance_km, status') as 'id, distance_km, status')
     .eq('id', id)
     .eq('passenger_id', user.id)
     .maybeSingle();
@@ -1069,14 +1168,17 @@ app.post('/rides/:id/ride-type', requireUser, async (req: AuthedRequest, res) =>
     .update({
       ride_type: rideType,
       seats,
-      fare: priceFor(Number(current.distance_km), rideType, seats),
+      // A free first ride stays free; only the amount MTUK pays the captain changes.
+      ...((current as { promo?: string | null }).promo === FIRST_RIDE_PROMO
+        ? { fare: 0, list_fare: priceFor(Number(current.distance_km), rideType, seats) }
+        : { fare: priceFor(Number(current.distance_km), rideType, seats) }),
       updated_at: new Date().toISOString(),
     })
     .eq('id', id)
     .eq('passenger_id', user.id)
     .eq('status', 'requested')
     .is('driver_id', null)
-    .select(rideColumns)
+    .select(rideCols() as typeof baseRideColumns)
     .maybeSingle();
   if (error) {
     res.status(503).json({ error: tableSaveError('rides', error.message, error.code) });
@@ -1099,7 +1201,7 @@ app.get('/rides/:id', requireUser, async (req: AuthedRequest, res) => {
   }
   const { data, error } = await userClient(token)
     .from('rides')
-    .select(rideColumns)
+    .select(rideCols() as typeof baseRideColumns)
     .eq('id', id)
     .maybeSingle();
   if (error) {
@@ -1110,7 +1212,17 @@ app.get('/rides/:id', requireUser, async (req: AuthedRequest, res) => {
     res.status(404).json({ error: 'Ride not found.' });
     return;
   }
-  res.json({ ride: toRide(data, !isDriver(user)) });
+  // RLS lets every signed-in user read rides that are still 'requested' (so drivers can see
+  // open requests). Only the passenger, the assigned driver, or a driver looking at an open
+  // request may read a ride here, and only the passenger ever gets the OTP.
+  const isOwner = data.passenger_id === user.id;
+  const isAssignedDriver = Boolean(data.driver_id) && data.driver_id === user.id;
+  const isOpenRequestForDriver = isDriver(user) && data.status === 'requested';
+  if (!isOwner && !isAssignedDriver && !isOpenRequestForDriver) {
+    res.status(404).json({ error: 'Ride not found.' });
+    return;
+  }
+  res.json({ ride: toRide(data, isOwner) });
 });
 
 app.post('/rides/:id/accept', requireUser, async (req: AuthedRequest, res) => {
@@ -1189,7 +1301,7 @@ app.post('/rides/:id/accept', requireUser, async (req: AuthedRequest, res) => {
     .eq('status', 'requested')
     .gte('created_at', rideExpiryCutoff())
     .is('driver_id', null)
-    .select(rideColumns)
+    .select(rideCols() as typeof baseRideColumns)
     .maybeSingle();
   if (error) {
     const capacity = capacityError(error.message);
@@ -1256,7 +1368,7 @@ app.patch('/rides/:id/status', requireUser, async (req: AuthedRequest, res) => {
     .eq('id', id)
     .eq('driver_id', user.id)
     .eq('status', current.status)
-    .select(rideColumns)
+    .select(rideCols() as typeof baseRideColumns)
     .maybeSingle();
   if (error) {
     res.status(503).json({ error: tableSaveError('rides', error.message, error.code) });
@@ -1296,7 +1408,7 @@ app.post('/rides/:id/cancel', requireUser, async (req: AuthedRequest, res) => {
       .eq('id', id)
       .eq('passenger_id', user.id)
       .in('status', ['requested', 'accepted'])
-      .select(rideColumns)
+      .select(rideCols() as typeof baseRideColumns)
       .maybeSingle();
   let { data, error } = await cancel(true);
   if (error && (error.code === '42703' || error.code === 'PGRST204')) {
@@ -1315,8 +1427,12 @@ app.post('/rides/:id/cancel', requireUser, async (req: AuthedRequest, res) => {
   res.json({ ride: toRide(data, true) });
 });
 
-const rideColumns =
+const baseRideColumns =
   'id, passenger_id, passenger_name, passenger_phone, driver_id, driver_name, driver_phone, vehicle_number, vehicle_model, pickup, pickup_area, pickup_lat, pickup_lng, dropoff, drop_area, drop_lat, drop_lng, fare, distance_km, minutes, ride_type, seats, status, otp, created_at, accepted_at, arrived_at, started_at, completed_at, cancelled_at, updated_at';
+// Typed as the base list for supabase-js; at runtime it may also carry promo, list_fare.
+function rideCols(): string {
+  return promoColumns === true ? `${baseRideColumns}, promo, list_fare` : baseRideColumns;
+}
 
 function readNumber(value: unknown) {
   const number = typeof value === 'number' ? value : Number(value);
@@ -1353,6 +1469,9 @@ function toRide(row: Record<string, unknown>, includeOtp = true) {
     dropLat: row.drop_lat,
     dropLng: row.drop_lng,
     fare: row.fare,
+    // First ride free: fare is 0, listFare is the normal price MTUK pays the captain.
+    promo: typeof row.promo === 'string' && row.promo ? row.promo : undefined,
+    listFare: typeof row.list_fare === 'number' ? row.list_fare : undefined,
     distanceKm: Number(row.distance_km),
     minutes: row.minutes,
     rideType: readRideType(row.ride_type),

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Pressable, View } from 'react-native';
 
-import { inr } from '../../../src/data';
+import { captainEarning, inr } from '../../../src/data';
 import { dateLocale, useLang } from '../../../src/i18n';
 import { useStore } from '../../../src/store';
 import { colors } from '../../../src/theme';
@@ -20,11 +20,11 @@ export default function EarningsScreen() {
   const weekRides = completed.filter((ride) => new Date(ride.createdAt) >= weekStart);
   const todayRides = completed.filter((ride) => new Date(ride.createdAt).toDateString() === new Date().toDateString());
   const shown = period === 'today' ? todayRides : weekRides;
-  const total = shown.reduce((sum, ride) => sum + ride.fare, 0);
+  const total = shown.reduce((sum, ride) => sum + captainEarning(ride), 0);
   // Split by ride type; rides from before Private/Sharing are left out of both.
   const byType = (['sharing', 'private'] as const).map((type) => {
     const rides = shown.filter((ride) => ride.rideType === type);
-    return { type, trips: rides.length, amount: rides.reduce((sum, ride) => sum + ride.fare, 0) };
+    return { type, trips: rides.length, amount: rides.reduce((sum, ride) => sum + captainEarning(ride), 0) };
   });
   const days = Array.from({ length: 7 }, (_, index) => {
     const date = new Date();
@@ -32,7 +32,7 @@ export default function EarningsScreen() {
     date.setDate(date.getDate() - (6 - index));
     const amount = completed
       .filter((ride) => new Date(ride.createdAt).toDateString() === date.toDateString())
-      .reduce((sum, ride) => sum + ride.fare, 0);
+      .reduce((sum, ride) => sum + captainEarning(ride), 0);
     return {
       label: date.toLocaleDateString(dateLocale(), { weekday: 'narrow' }),
       amount,
@@ -56,7 +56,7 @@ export default function EarningsScreen() {
         Earnings
       </AppText>
       <AppText color={colors.muted} style={{ marginTop: 4, marginBottom: 18 }}>
-        Cash collected from completed e-rickshaw trips.
+        Cash from passengers, plus MTUK&apos;s payment for free first rides.
       </AppText>
       {message ? <Banner message={message} /> : null}
 

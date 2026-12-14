@@ -1,5 +1,6 @@
 import { Tabs } from 'expo-router';
 
+import { AnimatedTabBar } from '../../../src/animated-tab-bar';
 import { useStore } from '../../../src/store';
 import { useTabOptions } from '../../../src/tab-options';
 import { colors } from '../../../src/theme';
@@ -10,7 +11,7 @@ export default function DriverTabs() {
   const screenOptions = useTabOptions();
 
   return (
-    <Tabs screenOptions={screenOptions}>
+    <Tabs screenOptions={screenOptions} tabBar={(props) => <AnimatedTabBar {...props} />}>
       <Tabs.Screen
         name="index"
         options={{

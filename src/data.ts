@@ -70,6 +70,28 @@ export function inr(value: number) {
   return `₹${Math.round(value).toLocaleString('en-IN')}`;
 }
 
+// First ride free (set by the server on a passenger's first booking).
+export const FIRST_RIDE_PROMO = 'first_ride_free';
+
+export function isFreeRide(ride: Pick<Ride, 'promo'>) {
+  return ride.promo === FIRST_RIDE_PROMO;
+}
+
+// What the passenger pays: "FREE" or "₹15".
+export function fareLabel(ride: Pick<Ride, 'promo' | 'fare'>) {
+  return isFreeRide(ride) ? tr('FREE') : inr(ride.fare);
+}
+
+// What the captain earns: "FREE · MTUK pays ₹15" or "₹15".
+export function captainFareLabel(ride: Pick<Ride, 'promo' | 'fare' | 'listFare'>) {
+  return isFreeRide(ride) ? tr('FREE · MTUK pays {a}', { a: inr(ride.listFare ?? 0) }) : inr(ride.fare);
+}
+
+// Money the captain gets for a ride: cash from the passenger, or MTUK's payment for a free ride.
+export function captainEarning(ride: Pick<Ride, 'promo' | 'fare' | 'listFare'>) {
+  return isFreeRide(ride) ? Number(ride.listFare) || 0 : Number(ride.fare) || 0;
+}
+
 export function greeting(date = new Date()) {
   const hour = date.getHours();
   if (hour < 12) return tr('Good morning');

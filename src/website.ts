@@ -21,3 +21,24 @@ export async function openBecomePartner() {
     Alert.alert('Could not open the website', `Please visit ${PARTNER_URL} in your browser.`);
   }
 }
+
+// MTUK support, same as the website footer (mtuk-nagar-ride-admin/src/lib/site.ts).
+export const SUPPORT = {
+  phone: '+918979869805',
+  phoneLabel: '+91 89798 69805',
+  email: 'mtukride@gmail.com',
+  whatsapp: `https://wa.me/918979869805?text=${encodeURIComponent('Hi MTUK Nagar Ride, I have a question.')}`,
+};
+
+export function websiteUrl(path: string) {
+  return WEBSITE_URL ? `${WEBSITE_URL}${path}` : '';
+}
+
+export async function openLink(url: string) {
+  if (!url) return;
+  try {
+    await Linking.openURL(url);
+  } catch {
+    Alert.alert('Could not open the link', url);
+  }
+}

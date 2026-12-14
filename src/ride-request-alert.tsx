@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from 'react';
 import { AppState, Modal, Pressable, Vibration, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { distanceLabel, inr, kmBetween, sharingRouteFit, VEHICLE_SEATS } from './data';
+import { distanceLabel, inr, isFreeRide, kmBetween, sharingRouteFit, VEHICLE_SEATS } from './data';
 import { useLang } from './i18n';
 import { RIDE_REQUEST_VIBRATION } from './push-notifications';
 import { useStore } from './store';
@@ -191,11 +191,11 @@ function RequestCard({ ride, onClose }: { ride: Ride; onClose: () => void }) {
             ) : null}
 
             <View style={{ flexDirection: 'row', alignItems: 'flex-end', gap: 8, marginTop: 8 }}>
-              <AppText size={40} weight="extra" style={{ letterSpacing: -1 }}>
-                {inr(ride.fare)}
+              <AppText size={40} weight="extra" style={{ letterSpacing: -1 }} color={isFreeRide(ride) ? colors.green : colors.ink}>
+                {isFreeRide(ride) ? inr(ride.listFare ?? 0) : inr(ride.fare)}
               </AppText>
-              <AppText size={15} color={colors.inkSoft} style={{ marginBottom: 8 }}>
-                (Cash)
+              <AppText size={15} color={isFreeRide(ride) ? colors.green : colors.inkSoft} style={{ marginBottom: 8, flexShrink: 1 }}>
+                {isFreeRide(ride) ? t('FREE ride · MTUK pays you') : '(Cash)'}
               </AppText>
             </View>
 

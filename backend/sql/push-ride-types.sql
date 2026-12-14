@@ -1,6 +1,8 @@
 -- Ride notifications that know about Private and Sharing rides.
 -- Run in the Supabase SQL editor AFTER push-notifications.sql, push-ride-alarm.sql and
 -- ride-sharing.sql. Safe to re-run. It replaces notify_ride_change() and the rides_notify trigger.
+-- IMPORTANT: push-ride-dispatch.sql replaces push_ride_request() below with the "500 m first, then
+-- wider" wave model. Whenever you run this file, run push-ride-dispatch.sql again after it.
 --
 -- Captain (driver) notifications
 --   * New request leads with how many passengers and the type, in capitals:
@@ -21,6 +23,11 @@
 --   * Sharing passengers already on board hear when another passenger is joining (no names).
 
 -- Compass bearing in degrees (0 = north) from point 1 to point 2.
+-- First ride free columns (also created by first-ride-and-ratings.sql), so this file runs in any order.
+alter table public.rides
+  add column if not exists promo text,
+  add column if not exists list_fare integer;
+
 create or replace function public.geo_bearing(
   p_lat1 double precision,
   p_lng1 double precision,
@@ -79,7 +86,11 @@ declare
   v_away text;
   v_sharing boolean := p_ride.ride_type = 'sharing';
   v_seats integer := case when p_ride.ride_type = 'sharing' then greatest(1, coalesce(p_ride.seats, 1)) else 1 end;
-  v_fare text := '₹' || p_ride.fare::text;
+  v_fare text := case
+    when p_ride.promo = 'first_ride_free'
+      then 'FREE ride · MTUK pays ₹' || coalesce(p_ride.list_fare, 0)::text
+    else '₹' || p_ride.fare::text || ' (Cash)'
+  end;
   v_trip text := round(p_ride.distance_km::numeric, 1)::text || ' km';
   v_title text;
   v_meaning text;
@@ -89,7 +100,7 @@ begin
   v_title := case when v_sharing then '👥 ' else '🔒 ' end
     || v_seats || ' PASSENGER' || case when v_seats = 1 then '' else 'S' end
     || case when v_sharing then ' · SHARING' else ' · PRIVATE' end
-    || ' · ' || v_fare || ' (Cash)';
+    || ' · ' || v_fare;
   v_count := v_seats || ' सवारी · ' || case when v_sharing then 'शेयरिंग राइड' else 'प्राइवेट राइड (पूरा ई-रिक्शा)' end;
   if p_changed then
     v_title := '🔄 Changed to ' || v_title;
@@ -194,6 +205,7 @@ set search_path = ''
 as $$
 declare
   v_fare text := '₹' || new.fare::text;
+  v_free boolean := new.promo = 'first_ride_free';
   v_vehicle text := coalesce(nullif(new.vehicle_number, ''), 'your e-rickshaw');
   v_driver text := coalesce(nullif(new.driver_name, ''), 'Your driver');
   v_sharing boolean := new.ride_type = 'sharing';
@@ -273,7 +285,10 @@ begin
         perform public.push_to_users(
           array[new.passenger_id],
           'Ride completed',
-          'You reached ' || new.dropoff || '. Please pay ' || v_fare || ' in cash.',
+          case
+            when v_free then 'You reached ' || new.dropoff || '. Your first ride was FREE, nothing to pay.'
+            else 'You reached ' || new.dropoff || '. Please pay ' || v_fare || ' in cash.'
+          end,
           v_passenger_data
         );
         if new.driver_id is not null then
@@ -287,7 +302,11 @@ begin
           perform public.push_to_users(
             array[new.driver_id],
             'Trip completed · ' || v_kind,
-            'Collect ' || v_fare || ' in cash from ' || new.passenger_name || '.'
+            case
+              when v_free then 'FREE first ride for ' || new.passenger_name || ': do not collect cash. MTUK pays you ₹'
+                || coalesce(new.list_fare, 0)::text || '.'
+              else 'Collect ' || v_fare || ' in cash from ' || new.passenger_name || '.'
+            end
               || case
                    when v_left > 0 then ' ' || v_left || ' more passenger'
                      || case when v_left = 1 then '' else 's' end || ' on this trip.'

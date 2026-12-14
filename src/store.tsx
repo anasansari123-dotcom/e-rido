@@ -79,6 +79,8 @@ type StoreValue = {
   sendEmailOtp: (email: string, kind?: 'login' | 'signup', role?: Role) => Promise<Result>;
   verifyEmailOtp: (email: string, code: string, role: Role, mode?: 'login' | 'signup') => Promise<Result>;
   signup: (input: SignupInput) => Promise<Result>;
+  // Passenger edits their own name and mobile number (drivers change details through MTUK).
+  updateProfile: (input: { name: string; phone: string }) => Promise<Result>;
   logout: () => void;
   bookRide: (input: RideBooking) => Promise<{ ok: true; ride: Ride } | { ok: false; error: string }>;
   acceptRide: (id: string) => Promise<Result>;
@@ -153,6 +155,8 @@ function bookedToRide(ride: BookedRide): Ride {
     dropLat: ride.dropLat,
     dropLng: ride.dropLng,
     fare: ride.fare,
+    promo: ride.promo || undefined,
+    listFare: typeof ride.listFare === 'number' ? ride.listFare : undefined,
     distanceKm: ride.distanceKm,
     minutes: ride.minutes,
     rideType: ride.rideType === 'private' || ride.rideType === 'sharing' ? ride.rideType : undefined,
@@ -544,6 +548,28 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     return startSession(data.user, input.role);
   }), [startSession]);
 
+  const updateProfile = useCallback((input: { name: string; phone: string }): Promise<Result> => guarded(async () => {
+    const session = stateRef.current.accounts.find((item) => item.id === stateRef.current.sessionId);
+    if (!session) return { ok: false, error: 'Please sign in again.' };
+    if (session.role !== 'passenger') {
+      return { ok: false, error: 'Contact MTUK to change a service provider profile.' };
+    }
+    const name = input.name.trim().replace(/\s+/g, ' ');
+    const phone = normalizePhone(input.phone);
+    if (name.length < 2) return { ok: false, error: 'Enter your full name.' };
+    if (!/^[6-9]\d{9}$/.test(phone)) return { ok: false, error: 'Enter a valid 10-digit mobile number.' };
+    const { data, error } = await supabase.auth.updateUser({ data: { name, phone } });
+    if (error || !data.user) {
+      return { ok: false, error: authError(error?.message ?? 'Could not save your profile.') };
+    }
+    await savePassenger({ name, phone, email: session.email }).catch(() => undefined);
+    setState((current) => ({
+      ...current,
+      accounts: current.accounts.map((item) => (item.id === session.id ? { ...item, name, phone } : item)),
+    }));
+    return { ok: true };
+  }), []);
+
   const logout = useCallback(() => {
     const session = stateRef.current.accounts.find((item) => item.id === stateRef.current.sessionId);
     // Remove the driver from the traffic map while the session can still do it.
@@ -701,6 +727,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       sendEmailOtp,
       verifyEmailOtp,
       signup,
+      updateProfile,
       logout,
       bookRide,
       acceptRide,
@@ -733,6 +760,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       rideById,
       setOnline,
       signup,
+      updateProfile,
       state.online,
       state.ready,
       user,

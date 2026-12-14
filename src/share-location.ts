@@ -3,22 +3,32 @@ import * as TaskManager from 'expo-task-manager';
 import { useEffect } from 'react';
 import { AppState, Platform } from 'react-native';
 
+import { tr } from './i18n';
 import { supabase } from '../utils/supabase';
 
 // While an approved driver is online, send their GPS position so the MTUK desk and traffic
 // police can see the e-rickshaw on the live traffic map, and the passenger can watch it approach.
 //
 // Two sources feed the same throttled sender:
-// - watchPositionAsync: while the driver app is on screen (online, no trip).
-// - a background location task with an Android foreground-service notification: during an active
-//   trip, so the position keeps flowing when the driver switches to Google Maps for navigation.
-//   This needs only "While using the app" permission, because the service is started while the
-//   app is open. Outside a trip nothing is sent in the background; the website hides positions
-//   older than 10 minutes.
+// - watchPositionAsync: while the driver app is on screen.
+// - a background location task with an Android foreground-service notification, the whole time the
+//   captain is online (Rapido-style "You are online" notification). It keeps working after the app
+//   is swiped away, which matters for ride alerts when the app is closed:
+//     * the server picks captains for a push by their last position (updated in the last 2 hours,
+//       within ~8 km), so a captain whose app was closed long ago or who drove elsewhere would
+//       silently stop getting requests;
+//     * phones that kill closed apps (Xiaomi, Vivo, Oppo, Realme...) leave an app with a running
+//       foreground service alone, so the push message is delivered and shown.
+//   Online without a trip it sends a light update (every ~30 s); during a trip it follows closely,
+//   e.g. while the driver navigates in Google Maps. It needs only "While using the app" permission,
+//   because the service is started while the app is open.
 const SEND_EVERY_MS = 5_000; // at most one write per 5 s while moving, so the map glides smoothly
 const HEARTBEAT_MS = 60_000; // re-send while parked so the marker does not go stale
 const MIN_MOVE_METERS = 8;
 const TRIP_TASK = 'mtuk-driver-trip-location';
+type ServiceMode = 'online' | 'trip';
+// Which settings the running service was started with (null: not started by this process).
+let serviceMode: ServiceMode | null = null;
 const backgroundCapable = Platform.OS === 'android' || Platform.OS === 'ios';
 
 type Fix = { lat: number; lng: number; heading: number | null; speed: number | null; accuracy: number | null };
@@ -90,25 +100,43 @@ if (backgroundCapable) {
   });
 }
 
-async function startTripUpdates() {
-  if (await Location.hasStartedLocationUpdatesAsync(TRIP_TASK)) return;
+async function startBackgroundUpdates(mode: ServiceMode) {
+  const running = await Location.hasStartedLocationUpdatesAsync(TRIP_TASK);
+  if (running && serviceMode === mode) return;
+  // Settings cannot change on a running service: restart it (also after an app restart, when the
+  // mode it was started with is unknown).
+  if (running) await Location.stopLocationUpdatesAsync(TRIP_TASK);
+  const trip = mode === 'trip';
   await Location.startLocationUpdatesAsync(TRIP_TASK, {
-    accuracy: Location.Accuracy.High,
-    timeInterval: 4_000,
-    distanceInterval: 5,
+    accuracy: trip ? Location.Accuracy.High : Location.Accuracy.Balanced,
+    timeInterval: trip ? 4_000 : 30_000,
+    // 0 while waiting, so a parked captain still checks in and stays "fresh" for ride requests.
+    distanceInterval: trip ? 5 : 0,
     pausesUpdatesAutomatically: false,
     activityType: Location.ActivityType.AutomotiveNavigation,
     showsBackgroundLocationIndicator: true,
-    foregroundService: {
-      notificationTitle: 'Trip in progress',
-      notificationBody: 'Sharing your live location with the passenger.',
-      notificationColor: '#00A84F',
-    },
+    foregroundService: trip
+      ? {
+          notificationTitle: tr('Trip in progress'),
+          notificationBody: tr('Sharing your live location with the passenger.'),
+          notificationColor: '#00A84F',
+          // Keep running after the captain swipes the app away, until they go offline.
+          killServiceOnDestroy: false,
+        }
+      : {
+          notificationTitle: tr('🟢 You are online · Ride requests ON'),
+          notificationBody: tr('New rides will ring even when the app is closed. Go offline in the app to stop.'),
+          notificationColor: '#00A84F',
+          // Keep running after the captain swipes the app away, until they go offline.
+          killServiceOnDestroy: false,
+        },
   });
+  serviceMode = mode;
 }
 
 async function stopTripUpdates() {
   if (!backgroundCapable) return;
+  serviceMode = null;
   try {
     if (await Location.hasStartedLocationUpdatesAsync(TRIP_TASK)) {
       await Location.stopLocationUpdatesAsync(TRIP_TASK);
@@ -156,11 +184,11 @@ export function useShareDriverLocation(active: boolean, onTrip: boolean) {
     };
   }, [active]);
 
-  // Active trip: keep sending while the driver navigates in Google Maps or the screen is off.
-  const trip = active && onTrip && backgroundCapable;
+  // Online (and during a trip): keep sending in the background, also with the app closed.
+  const mode: ServiceMode | null = active && backgroundCapable ? (onTrip ? 'trip' : 'online') : null;
   useEffect(() => {
-    if (!trip) {
-      // Also stops a service left running from a trip that ended while the app was closed.
+    if (!mode) {
+      // Also stops a service left running from an earlier session that went offline.
       void stopTripUpdates();
       return;
     }
@@ -172,9 +200,8 @@ export function useShareDriverLocation(active: boolean, onTrip: boolean) {
       try {
         const permission = await Location.getForegroundPermissionsAsync();
         if (!alive || permission.status !== 'granted') return;
-        await startTripUpdates();
+        await startBackgroundUpdates(mode);
         started = true;
-        if (!alive) await stopTripUpdates();
       } catch {
         // Android only allows starting the service from the foreground: retry when the driver is back.
       }
@@ -187,7 +214,8 @@ export function useShareDriverLocation(active: boolean, onTrip: boolean) {
     return () => {
       alive = false;
       subscription.remove();
-      void stopTripUpdates();
+      // Switching online <-> trip restarts it with the new settings in the next run of this effect;
+      // going offline stops it there (mode null) and in the effect above (goOffline).
     };
-  }, [trip]);
+  }, [mode]);
 }

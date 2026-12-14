@@ -11,5 +11,7 @@ export default function PassengerLayout() {
   if (!roleAllowed(user.role)) return <Redirect href="/wrong-app" />;
   if (user.role !== 'passenger') return <Redirect href="/driver" />;
 
-  return <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.paper } }} />;
+  return <Stack
+      screenOptions={{ headerShown: false, animation: 'slide_from_right', contentStyle: { backgroundColor: colors.paper } }}
+    />;
 }

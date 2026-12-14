@@ -14,6 +14,7 @@ import { AppText, Banner, Button, Page, ScreenHeader } from '../../src/ui';
 import type { Place, RideType } from '../../src/types';
 import { useCurrentLocation } from '../../src/use-current-location';
 import { LocationBanner } from '../../src/location-banner';
+import { MicButton, voiceSearchAvailable, VoiceSearchSheet } from '../../src/voice-search';
 import {
   getPlaceDetails,
   getRouteQuote,
@@ -62,6 +63,7 @@ export default function BookScreen() {
     dropArea?: string;
     dropLat?: string;
     dropLng?: string;
+    voice?: string;
   }>();
   const { bookRide, activePassengerRide, passengerRides } = useStore();
   const { t } = useLang();
@@ -73,6 +75,11 @@ export default function BookScreen() {
   const [dropText, setDropText] = useState(preset?.name ?? '');
   const [active, setActive] = useState<'pickup' | 'drop' | null>(preset ? null : 'drop');
   const [message, setMessage] = useState('');
+  // Which box the voice sheet fills. Opened straight away when the home screen mic was tapped.
+  const canSpeak = useMemo(() => voiceSearchAvailable(), []);
+  const [voiceFor, setVoiceFor] = useState<'pickup' | 'drop' | null>(() =>
+    canSpeak && firstParam(params.voice) === 'drop' && !preset ? 'drop' : null,
+  );
   const [submitting, setSubmitting] = useState(false);
   const [placeSearch, setPlaceSearch] = useState<{ query: string; places: PlaceSuggestion[]; failed: boolean }>({
     query: '',
@@ -142,6 +149,8 @@ export default function BookScreen() {
   // Sharing: 1-4 seats. Private: always one passenger.
   const bookedSeats = rideType === 'sharing' ? Math.min(seats, maxSeats) : 1;
   const total = rideType === 'private' ? privateFare : sharingSeatFare * bookedSeats;
+  // The server makes the passenger's first booking free; it says so with the route quote.
+  const freeRide = route.key === currentKey && Boolean(route.quote?.firstRideFree);
   const routePath = useMemo(
     () => (route.key === currentKey && route.quote?.polyline ? decodePolyline(route.quote.polyline) : undefined),
     [currentKey, route],
@@ -318,6 +327,29 @@ export default function BookScreen() {
       footer={
         quote ? (
           <>
+            {freeRide ? (
+              <View
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 10,
+                  backgroundColor: colors.mint,
+                  borderRadius: 14,
+                  paddingHorizontal: 12,
+                  paddingVertical: 10,
+                }}
+              >
+                <Ionicons name="gift" size={20} color={colors.green} />
+                <View style={{ flex: 1 }}>
+                  <AppText size={14} weight="bold" color={colors.green}>
+                    Your first ride is FREE
+                  </AppText>
+                  <AppText size={12} color={colors.inkSoft}>
+                    {t('Pay {a} instead of {b}. MTUK pays the driver.', { a: inr(0), b: inr(total) })}
+                  </AppText>
+                </View>
+              </View>
+            ) : null}
             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
               <AppText weight="bold">Choose your ride</AppText>
               <AppText size={12} color={colors.muted}>
@@ -352,14 +384,18 @@ export default function BookScreen() {
               {quoting
                 ? 'Checking the road route…'
                 : rideType === 'sharing'
-                  ? 'The driver may pick up and drop other passengers on the way. Pay in cash when you arrive.'
-                  : 'No other passenger will be picked up. Pay in cash when you arrive.'}
+                  ? freeRide
+                    ? 'The driver may pick up and drop other passengers on the way. Nothing to pay on this ride.'
+                    : 'The driver may pick up and drop other passengers on the way. Pay in cash when you arrive.'
+                  : freeRide
+                    ? 'No other passenger will be picked up. Nothing to pay on this ride.'
+                    : 'No other passenger will be picked up. Pay in cash when you arrive.'}
             </AppText>
             <Button
               label={
                 submitting
                   ? 'Booking…'
-                  : t(rideType === 'private' ? 'Book Private · {a}' : 'Book Sharing · {a}', { a: inr(total) })
+                  : t(rideType === 'private' ? 'Book Private · {a}' : 'Book Sharing · {a}', { a: freeRide ? t('FREE') : inr(total) })
               }
               onPress={confirm}
               loading={submitting}
@@ -414,6 +450,7 @@ export default function BookScreen() {
           onFocus={() => setActive('pickup')}
           onChangeText={(text) => updateStop('pickup', text)}
           onClear={() => updateStop('pickup', '')}
+          onVoice={canSpeak ? () => setVoiceFor('pickup') : undefined}
         />
         {active === 'pickup' ? (
           <SuggestionPopup
@@ -458,6 +495,7 @@ export default function BookScreen() {
           onFocus={() => setActive('drop')}
           onChangeText={(text) => updateStop('drop', text)}
           onClear={() => updateStop('drop', '')}
+          onVoice={canSpeak ? () => setVoiceFor('drop') : undefined}
         />
         {active === 'drop' ? (
           <SuggestionPopup
@@ -506,6 +544,18 @@ export default function BookScreen() {
             Show map
           </AppText>
         </Pressable>
+      ) : null}
+
+      {canSpeak ? (
+        <VoiceSearchSheet
+          visible={voiceFor !== null}
+          title={t(voiceFor === 'pickup' ? 'Say your pickup location' : 'Where do you want to go?')}
+          onClose={() => setVoiceFor(null)}
+          onResult={(text) => {
+            // Fill the box and let the normal search show suggestions to pick from.
+            if (voiceFor && text) updateStop(voiceFor, text);
+          }}
+        />
       ) : null}
     </Page>
   );
@@ -749,6 +799,7 @@ function StopInput({
   onChangeText,
   onFocus,
   onClear,
+  onVoice,
 }: {
   kind: 'pickup' | 'drop';
   value: string;
@@ -757,6 +808,7 @@ function StopInput({
   onChangeText: (value: string) => void;
   onFocus: () => void;
   onClear: () => void;
+  onVoice?: () => void;
 }) {
   return (
     <View
@@ -805,11 +857,16 @@ function StopInput({
           accessibilityLabel={`Clear ${placeholder}`}
           onPress={onClear}
           hitSlop={8}
-          style={{ paddingHorizontal: 12, height: '100%', justifyContent: 'center' }}
+          style={{ paddingHorizontal: onVoice ? 6 : 12, height: '100%', justifyContent: 'center' }}
         >
           <Ionicons name="close-circle" size={18} color={colors.muted} />
         </Pressable>
-      ) : (
+      ) : null}
+      {onVoice ? (
+        <View style={{ paddingRight: 8 }}>
+          <MicButton onPress={onVoice} label={kind === 'pickup' ? 'Say pickup location' : 'Say where to go'} />
+        </View>
+      ) : value && active ? null : (
         <View style={{ width: 12 }} />
       )}
     </View>
